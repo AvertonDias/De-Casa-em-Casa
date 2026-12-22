@@ -58,7 +58,7 @@
     "cors": "^2.8.5",
     "date-fns": "^3.6.0",
     "firebase": "^12.3.0",
-    "firebase-admin": "^14.2.0",
+    "firebase-admin": "13.8.0",
     "framer-motion": "^12.42.2",
     "genkit": "1.7.0",
     "genkit-cli": "^0.0.2",

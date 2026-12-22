@@ -185,9 +185,25 @@ export async function verifyCallerAuth(
     };
   }
 
-  const db = admin.firestore();
-  const userSnap = await db.doc(`users/${decoded.uid}`).get();
-  const userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
+  let db: any;
+  let userData: Record<string, any> | null = null;
+  try {
+    db = admin.firestore();
+    const userSnap = await db.doc(`users/${decoded.uid}`).get();
+    userData = userSnap.exists ? (userSnap.data() as Record<string, any>) : null;
+  } catch {
+    return {
+      ok: false,
+      response: apiJson(
+        req,
+        {
+          error: 'Erro interno ao verificar o perfil do usuário.',
+          code: 'AUTH_PROFILE_LOOKUP_FAILED',
+        },
+        500
+      ),
+    };
+  }
 
   if (requireProfile && !userData) {
     return {
@@ -408,10 +424,26 @@ export async function verifyVisitorRequest(
     };
   }
 
-  const db = admin.firestore();
-  const tokenSnap = await db
-    .doc(`congregations/${session.congregationId}/visitorTokens/${session.tokenId}`)
-    .get();
+  let db: any;
+  let tokenSnap: any;
+  try {
+    db = admin.firestore();
+    tokenSnap = await db
+      .doc(`congregations/${session.congregationId}/visitorTokens/${session.tokenId}`)
+      .get();
+  } catch {
+    return {
+      ok: false,
+      response: apiJson(
+        req,
+        {
+          error: 'Erro interno ao validar o link de visitante.',
+          code: 'VISITOR_TOKEN_LOOKUP_FAILED',
+        },
+        500
+      ),
+    };
+  }
 
   if (!tokenSnap.exists) {
     return {

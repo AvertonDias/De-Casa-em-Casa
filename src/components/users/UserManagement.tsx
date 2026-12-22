@@ -71,10 +71,18 @@ export default function UserManagement() {
             errData?.error ||
               'Servidor sem credencial do Firebase Admin: configure GOOGLE_APPLICATION_CREDENTIALS_JSON.'
           );
-        } else {
+        } else if (dirRes.status === 401 || dirRes.status === 403) {
           toast({
             title: 'Erro ao carregar usuários',
             description: errData?.error || 'Você não tem permissão para ver esta lista.',
+            variant: 'destructive',
+          });
+        } else {
+          toast({
+            title: 'Erro ao carregar usuários',
+            description:
+              errData?.error ||
+              `Erro no servidor ao carregar usuários (HTTP ${dirRes.status}).`,
             variant: 'destructive',
           });
         }

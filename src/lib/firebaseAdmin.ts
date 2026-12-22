@@ -1,6 +1,6 @@
 // src/lib/firebaseAdmin.ts
-// Usa imports modulares do firebase-admin v14+ (ESM), compatíveis com Next.js,
-// Cloud Run/AI Studio e Vercel — sem depender de namespace `admin.credential`.
+// Usa imports modulares do firebase-admin v13+ (compatíveis com CJS e ESM),
+// Next.js, Cloud Run/AI Studio e Vercel — sem depender de namespace `admin.credential`.
 import {
   initializeApp,
   getApp,
@@ -266,7 +266,13 @@ export async function initializeAdmin(): Promise<FirebaseAdminInitResult> {
   }
 
   try {
-    const rawValue = credEnv.value;
+    let rawValue = credEnv.value.trim();
+    if (
+      (rawValue.startsWith('"') && rawValue.endsWith('"')) ||
+      (rawValue.startsWith("'") && rawValue.endsWith("'"))
+    ) {
+      rawValue = rawValue.slice(1, -1).trim();
+    }
 
     // Caso 1: caminho para arquivo .json em disco
     if (!rawValue.startsWith("{") && rawValue.endsWith(".json")) {
@@ -290,7 +296,7 @@ export async function initializeAdmin(): Promise<FirebaseAdminInitResult> {
     if (rawValue.startsWith("{")) {
       serviceAccount = JSON.parse(rawValue);
     } else {
-      const decoded = Buffer.from(rawValue, "base64").toString("utf8");
+      const decoded = Buffer.from(rawValue, "base64").toString("utf8").trim();
       serviceAccount = JSON.parse(decoded);
     }
 
