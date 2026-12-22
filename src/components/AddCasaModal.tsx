@@ -23,6 +23,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError, type SecurityRuleContext } from '@/firebase/errors';
 import { logEvent } from '@/lib/audit';
+import { visitorFetch } from '@/lib/apiClient';
 
 interface AddCasaModalProps {
   territoryId: string;
@@ -31,9 +32,11 @@ interface AddCasaModalProps {
   congregationId: string;
   territoryNumber?: string;
   quadraName?: string;
+  isVisitorMode?: boolean;
+  visitorName?: string;
 }
 
-export function AddCasaModal({ territoryId, quadraId, onCasaAdded, congregationId, territoryNumber, quadraName }: AddCasaModalProps) {
+export function AddCasaModal({ territoryId, quadraId, onCasaAdded, congregationId, territoryNumber, quadraName, isVisitorMode = false, visitorName: visitorNameProp }: AddCasaModalProps) {
   const { user } = useUser();
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
@@ -65,9 +68,39 @@ export function AddCasaModal({ territoryId, quadraId, onCasaAdded, congregationI
     }
 
     const visitorUid = user?.uid || 'visitor';
-    const isVis = !user;
-    const rawVisName = user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
+    const isVis = isVisitorMode || !user;
+    const rawVisName = visitorNameProp || user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
     const visitorName = isVis ? (rawVisName.includes('(Visitante)') ? rawVisName : `${rawVisName} (Visitante)`) : rawVisName;
+
+    if (isVisitorMode) {
+      try {
+        const res = await visitorFetch('/api/visitor/houses/action', congregationId, territoryId, {
+          method: 'POST',
+          body: JSON.stringify({
+            congregationId,
+            territoryId,
+            quadraId,
+            action: 'add',
+            number: number.trim(),
+            observations,
+            status,
+            visitorName: rawVisName,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Não foi possível adicionar a casa.');
+        }
+        toast({ title: 'Casa adicionada!', description: `A casa ${number.toUpperCase()} foi adicionada.` });
+        onCasaAdded();
+        setIsOpen(false);
+      } catch (err: any) {
+        toast({ title: 'Erro ao adicionar', description: err?.message || 'Tente novamente.', variant: 'destructive' });
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
 
     const congRef = doc(db, 'congregations', congregationId);
     const territoryRef = doc(congRef, 'territories', territoryId);

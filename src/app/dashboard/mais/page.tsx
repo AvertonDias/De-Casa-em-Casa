@@ -67,7 +67,7 @@ function MaisPage() {
   const [actionFilterLogs, setActionFilterLogs] = useState('all');
 
   const isAdmin = user?.role === 'Administrador';
-  const isManager = user?.role === 'Administrador' || user?.role === 'Dirigente' || user?.role === 'Servo de Territórios' || user?.role === 'Ajudante de Servo de Territórios';
+  const isManager = ['Administrador', 'Dirigente', 'Servo de Territórios', 'Ancião', 'Servo Ministerial'].includes(user?.role || '');
 
   useEffect(() => {
     if (!user?.congregationId || !isManager) return;

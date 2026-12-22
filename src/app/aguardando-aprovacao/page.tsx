@@ -5,9 +5,7 @@ import { useUser } from "@/contexts/UserContext";
 import { Loader, MailCheck, Users, MessageCircle } from "lucide-react";
 import withAuth from "@/components/withAuth";
 import { Button } from '@/components/ui/button';
-import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
-import type { AppUser, Congregation } from '@/types/types';
+import { authedFetch } from '@/lib/apiClient';
 import { Footer } from '@/components/Footer';
 
 interface Manager {
@@ -20,39 +18,23 @@ function AguardandoAprovacaoPage() {
     const { user, loading: userLoading, logout } = useUser();
     const [managers, setManagers] = useState<Manager[]>([]);
     const [loadingManagers, setLoadingManagers] = useState(true);
-    const [congregation, setCongregation] = useState<Congregation | null>(null);
+    const [congName, setCongName] = useState<string>('');
+    const [pendingTemplate, setPendingTemplate] = useState<string | null>(null);
 
     useEffect(() => {
         if (user?.congregationId) {
             const fetchManagersAndCongregation = async () => {
                 setLoadingManagers(true);
                 try {
-                    if (!user || !user.congregationId) {
-                        throw new Error("Usuário ou ID da congregação não encontrado.");
+                    const res = await authedFetch('/api/users/waiting-contacts');
+                    if (res.ok) {
+                        const data = await res.json();
+                        setCongName(typeof data.congregationName === 'string' ? data.congregationName : '');
+                        setPendingTemplate(typeof data.pendingTemplate === 'string' ? data.pendingTemplate : null);
+                        setManagers(Array.isArray(data.managers) ? data.managers : []);
                     }
-                    const congRef = doc(db, 'congregations', user.congregationId);
-                    const congSnap = await getDoc(congRef);
-                    if (congSnap.exists()) {
-                        setCongregation(congSnap.data() as Congregation);
-                    }
-
-                    const usersRef = collection(db, 'users');
-                    const q = query(usersRef, where("congregationId", "==", user.congregationId));
-                    
-                    const querySnapshot = await getDocs(q);
-
-                    const fetchedManagers = querySnapshot.docs
-                        .map(doc => ({ uid: doc.id, ...doc.data() } as AppUser))
-                        .filter(u => u.role === 'Administrador' || u.role === 'Dirigente')
-                        .map(u => ({
-                            uid: u.uid,
-                            name: u.name,
-                            whatsapp: u.whatsapp
-                        }));
-
-                    setManagers(fetchedManagers);
                 } catch (error) {
-                    console.error("Erro ao buscar dados:", error);
+                    console.error("Erro ao buscar contatos:", error);
                 } finally {
                     setLoadingManagers(false);
                 }
@@ -73,16 +55,16 @@ function AguardandoAprovacaoPage() {
     }
 
     const handleWhatsAppClick = (whatsapp: string | undefined) => {
-        if (!whatsapp || !congregation || !user) return;
+        if (!whatsapp || !user) return;
         
         const number = whatsapp.replace(/\D/g, '');
         
         const defaultTemplate = "Olá, sou [Nome do Usuário]. Acabei de solicitar acesso ao aplicativo De Casa em Casa para a congregação [Nome da Congregação]. Você poderia aprovar meu acesso, por favor?";
-        const template = congregation.whatsappTemplates?.pendingApproval || defaultTemplate;
+        const template = pendingTemplate || defaultTemplate;
         
         const message = template
           .replace('[Nome do Usuário]', user.name)
-          .replace('[Nome da Congregação]', congregation.name || '');
+          .replace('[Nome da Congregação]', congName || '');
 
         const url = `https://wa.me/55${number}?text=${encodeURIComponent(message)}`;
         window.open(url, '_blank');
@@ -97,7 +79,7 @@ function AguardandoAprovacaoPage() {
                         <h1 className="text-2xl font-bold mt-4">Solicitação Recebida!</h1>
                         <p className="text-muted-foreground mt-2">
                             Olá, <span className="font-semibold text-foreground">{user?.name}</span>!
-                            Sua solicitação de acesso para a congregação <span className="font-semibold text-foreground">{congregation?.name || '...'}</span> foi enviada.
+                            Sua solicitação de acesso para a congregação <span className="font-semibold text-foreground">{congName || '...'}</span> foi enviada.
                         </p>
                     </div>
 

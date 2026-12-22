@@ -15,7 +15,7 @@ interface EditQuadraModalProps {
 
 export const EditQuadraModal = ({ quadra, isOpen, onClose, onSave, onDelete }: EditQuadraModalProps) => {
   const { user } = useUser();
-  const isAdmin = user?.role === 'Administrador';
+  const isAdmin = user?.role === 'Administrador' || user?.role === 'Servo de Territórios';
   
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');

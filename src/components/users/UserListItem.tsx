@@ -1,8 +1,13 @@
 
 "use client";
 
+import { useState } from 'react';
 import type { AppUser } from '@/types/types';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
 import { MoreVertical, Check, Trash2, XCircle, Edit, User, Clock } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { getInitials } from '@/lib/utils';
@@ -13,22 +18,30 @@ export const UserListItem = ({
     user, 
     currentUser, 
     onUpdate, 
+    onApprove,
+    onReject,
     onDelete,
     onEdit
 }: { 
     user: AppUser, 
     currentUser: AppUser, 
     onUpdate: (userId: string, data: object) => void, 
+    onApprove: (userId: string, initialRole: AppUser['role']) => void,
+    onReject: (userId: string) => void,
     onDelete: (userId: string, userName: string) => void,
     onEdit: (user: AppUser) => void
 }) => {
   const isOnline = user.isOnline === true;
   const isAdmin = currentUser.role === 'Administrador';
-  const isDirigente = currentUser.role === 'Dirigente';
+  const [approveOpen, setApproveOpen] = useState(false);
+  const [initialRole, setInitialRole] = useState<AppUser['role']>('Publicador');
   
-  const canShowMenu = currentUser.uid !== user.uid && (isAdmin || (isDirigente && user.status === 'pendente'));
+  const canShowMenu = currentUser.uid !== user.uid && isAdmin;
 
-  const handleApprove = () => onUpdate(user.uid, { status: 'ativo' });
+  const handleConfirmApprove = () => {
+    setApproveOpen(false);
+    onApprove(user.uid, initialRole);
+  };
   const handleDelete = () => onDelete(user.uid, user.name);
   const handleEdit = () => onEdit(user);
 
@@ -100,10 +113,10 @@ export const UserListItem = ({
                 <DropdownMenuContent className="w-56" align="end">
                     {user.status === 'pendente' && (
                       <>
-                        <DropdownMenuItem onClick={handleApprove} className="text-green-600 dark:text-green-400 focus:bg-green-500 focus:text-white">
-                          <Check className="mr-2 h-4 w-4"/>Aprovar
+                        <DropdownMenuItem onClick={() => { setInitialRole('Publicador'); setApproveOpen(true); }} className="text-green-600 dark:text-green-400 focus:bg-green-500 focus:text-white">
+                          <Check className="mr-2 h-4 w-4"/>Aprovar...
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => onUpdate(user.uid, { status: 'rejeitado' })} className="text-red-500 dark:text-red-400 focus:bg-red-500 focus:text-white">
+                        <DropdownMenuItem onClick={() => onReject(user.uid)} className="text-red-500 dark:text-red-400 focus:bg-red-500 focus:text-white">
                           <XCircle className="mr-2 h-4 w-4"/>Rejeitar
                         </DropdownMenuItem>
                       </>
@@ -127,6 +140,34 @@ export const UserListItem = ({
           <div className="w-9 h-9" />
         )}
       </div>
+
+      <Dialog open={approveOpen} onOpenChange={setApproveOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Aprovar {user.name}</DialogTitle>
+            <DialogDescription>Escolha o papel inicial que este usuário terá na congregação.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label htmlFor={`approve-role-${user.uid}`}>Papel inicial</Label>
+            <Select value={initialRole} onValueChange={(v) => setInitialRole(v as AppUser['role'])}>
+              <SelectTrigger id={`approve-role-${user.uid}`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Publicador">Publicador</SelectItem>
+                <SelectItem value="Ajudante de Servo de Territórios">Ajudante de Servo de Territórios</SelectItem>
+                <SelectItem value="Servo de Territórios">Servo de Territórios</SelectItem>
+                <SelectItem value="Dirigente">Dirigente</SelectItem>
+                <SelectItem value="Administrador">Administrador</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setApproveOpen(false)}>Cancelar</Button>
+            <Button onClick={handleConfirmApprove}>Aprovar Usuário</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </li>
   );
 };

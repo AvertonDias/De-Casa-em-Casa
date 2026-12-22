@@ -8,6 +8,7 @@ import { doc, collection, query, where, onSnapshot, writeBatch, getDoc, Timestam
 import { httpsCallable } from 'firebase/functions';
 import { logEvent } from "@/lib/audit";
 import { sendPushNotification } from "@/lib/sendPushNotification";
+import { authedFetch } from "@/lib/apiClient";
 
 import { LoadingScreen } from "@/components/LoadingScreen";
 import { Home, Map, Users, LogOut, Trees, Download, Share2, Loader, Info, Shield, UserCheck, Bell, Youtube, History, LayoutGrid, MoreHorizontal, FileText, AlertTriangle } from 'lucide-react';
@@ -145,8 +146,8 @@ function Sidebar({
     { name: "Meus Territórios", href: "/dashboard/meus-territorios", icon: UserCheck, roles: ['Administrador', 'Dirigente', 'Servo de Territórios', 'Ajudante de Servo de Territórios', 'Publicador'] },
     { name: "Notificações", href: "/dashboard/notificacoes", icon: Bell, roles: ['Administrador', 'Dirigente', 'Servo de Territórios', 'Ajudante de Servo de Territórios', 'Publicador'] },
     { name: "Tutoriais", href: "/dashboard/tutoriais", icon: Youtube, roles: ['Administrador', 'Dirigente', 'Servo de Territórios', 'Ajudante de Servo de Territórios', 'Publicador'] },
-    { name: "Usuários", href: "/dashboard/usuarios", icon: Users, roles: ['Administrador', 'Dirigente', 'Ajudante de Servo de Territórios', 'Servo de Territórios'] },
-    { name: "Mais", href: "/dashboard/mais", icon: LayoutGrid, roles: ['Administrador', 'Dirigente', 'Ajudante de Servo de Territórios', 'Servo de Territórios'] },
+    { name: "Usuários", href: "/dashboard/usuarios", icon: Users, roles: ['Administrador', 'Dirigente', 'Servo de Territórios'] },
+    { name: "Mais", href: "/dashboard/mais", icon: LayoutGrid, roles: ['Administrador', 'Dirigente', 'Servo de Territórios'] },
   ];
   const filteredNavLinks = navLinks.filter(link => user?.role && link.roles.includes(user.role));
   
@@ -298,26 +299,51 @@ function DashboardLayout({ children }: { children: ReactNode }) {
   const [myOverdueTerritories, setMyOverdueTerritories] = useState<{ id: string; number: string | number; name: string }[]>([]);
   const [showTutorialBadge, setShowTutorialBadge] = useState(false);
 
-  // Inicializa o serviço de Notificações Push do Navegador/PWA em tempo real
-  useWebNotifications();
+  // Inicializa o serviço de Notificações Push (instância única para listeners e sync de token)
+  useWebNotifications({ attachListeners: true });
 
   useAndroidBack({
     enabled: isSidebarOpen,
     onClose: () => setSidebarOpen(false),
   });
 
-  // Notificações de Usuários Pendentes
+  // Notificações de Usuários Pendentes (via API mínima)
   useEffect(() => {
-    if (!user?.congregationId || !['Administrador', 'Dirigente'].includes(user.role)) return;
+    if (!user?.congregationId || user.status !== 'ativo' || !['Administrador', 'Dirigente', 'Servo de Territórios'].includes(user.role)) {
+      setPendingUsersCount(0);
+      return;
+    }
     if (!auth.currentUser || auth.currentUser.isAnonymous) return;
-    const usersRef = collection(db, 'users');
-    const q = query(usersRef, where('congregationId', '==', user.congregationId), where('status', '==', 'pendente'));
-    const unsub = onSnapshot(q, (snapshot) => {
-        setPendingUsersCount(snapshot.size);
-    }, (error) => {
-        console.warn("Sem permissão ou erro ao buscar usuários pendentes:", error);
-    });
-    return () => unsub();
+    let cancelled = false;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const fetchPending = async () => {
+      try {
+        const res = await authedFetch('/api/users/directory');
+        if (cancelled) return;
+        if (res.ok) {
+          const data = await res.json();
+          setPendingUsersCount(Number(data?.pendingCount || 0));
+          return;
+        }
+        if (res.status === 503) {
+          const errData = await res.json().catch(() => ({}));
+          if (typeof errData?.code === 'string' && errData.code.startsWith('FIREBASE_ADMIN_')) {
+            if (timer) {
+              clearInterval(timer);
+              timer = null;
+            }
+          }
+        }
+      } catch {
+        // ignora erro transitório de rede
+      }
+    };
+    fetchPending();
+    timer = setInterval(fetchPending, 60000);
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+    };
   }, [user]);
 
   // Notificações de Atividade
@@ -339,7 +365,7 @@ function DashboardLayout({ children }: { children: ReactNode }) {
   // Notificações de Territórios Vencidos para Administradores / Servos / Dirigentes (Menu Lateral)
   useEffect(() => {
     if (!user?.congregationId || user.status !== 'ativo') return;
-    if (!['Administrador', 'Dirigente', 'Servo de Territórios', 'Ajudante de Servo de Territórios'].includes(user.role)) {
+    if (!['Administrador', 'Dirigente', 'Servo de Territórios'].includes(user.role)) {
       setOverdueTerritoriesCount(0);
       return;
     }
@@ -364,95 +390,36 @@ function DashboardLayout({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [user]);
 
-  // Sincronização de Notificações de Territórios Atrasados (Congregação Inteira para Admins/Servos ou Individuais)
+  // Monitora territórios atrasados do usuário logado apenas para exibir o alerta visual.
+  // A criação do aviso e o envio do push de atraso ficam exclusivamente no cron (/api/cron/check-overdue).
   useEffect(() => {
     if (!user?.congregationId || !user?.uid || user.status !== 'ativo') return;
     if (!auth.currentUser || auth.currentUser.isAnonymous || auth.currentUser.uid !== user.uid) return;
 
     const territoriesRef = collection(db, 'congregations', user.congregationId, 'territories');
-    
-    // Lista apenas os territórios designados ao usuário logado para verificar atrasos próprios
     const q = query(territoriesRef, where("status", "==", "designado"), where("assignment.uid", "==", user.uid));
 
-    const unsub = onSnapshot(q, async (snapshot) => {
+    const unsub = onSnapshot(q, (snapshot) => {
       const territories = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Territory));
       const overdueList: { id: string; number: string | number; name: string }[] = [];
-      
+
       for (const t of territories) {
         const targetUserId = t.assignment?.uid;
         const dueDate = t.assignment?.dueDate;
         if (!dueDate || !targetUserId || targetUserId.startsWith('custom_')) continue;
-
         if (targetUserId !== user.uid) continue;
-        
+
         const dateObj = dueDate instanceof Timestamp ? dueDate.toDate() : new Date(dueDate as any);
         if (isNaN(dateObj.getTime())) continue;
-        
-        const isOverdue = isTerritoryOverdue(dueDate);
-        if (isOverdue) {
+
+        if (isTerritoryOverdue(dueDate)) {
           overdueList.push({ id: t.id, number: t.number, name: t.name });
         }
-
-        const notifId = `overdue_${t.id}`;
-        const notifDocRef = doc(db, `users/${user.uid}/notifications`, notifId);
-
-        if (isOverdue) {
-          try {
-            const notifSnap = await getDoc(notifDocRef);
-            if (!notifSnap.exists()) {
-              const notifTitle = "Território Atrasado! ⏰";
-              const notifBody = `O prazo de devolução do território "${t.number} - ${t.name}" venceu em ${format(dateObj, 'dd/MM/yyyy')}. Por favor, faça a devolução.`;
-              const notifLink = `/dashboard/meus-territorios`;
-
-              // 1. Dispara notificação push (a API também vai salvar o documento no Firestore via Admin SDK)
-              sendPushNotification({
-                userId: user.uid,
-                title: notifTitle,
-                body: notifBody,
-                link: notifLink,
-                type: 'territory_overdue',
-                notifId: notifId
-              });
-            }
-          } catch (error) {
-            console.warn("Erro ao gerenciar notificação de atraso para o usuário:", user.uid, error);
-          }
-        } else {
-          try {
-            const notifSnap = await getDoc(notifDocRef);
-            if (notifSnap.exists()) {
-              await deleteDoc(notifDocRef);
-            }
-          } catch (error) {
-            console.warn("Erro ao remover notificação de atraso não mais ativo:", error);
-          }
-        }
-      }
-
-      // Limpar notificações órfãs de territórios devolvidos pelo usuário atual
-      try {
-        const userNotifRef = collection(db, `users/${user.uid}/notifications`);
-        const overdueNotifsSnap = await getDocs(query(userNotifRef, where('type', '==', 'territory_overdue')));
-        const userTerritoryIds = new Set(
-          territories.filter(t => t.assignment?.uid === user.uid).map(t => t.id)
-        );
-        
-        for (const docSnap of overdueNotifsSnap.docs) {
-          const notifId = docSnap.id;
-          if (notifId.startsWith('overdue_')) {
-            const territoryId = notifId.substring('overdue_'.length);
-            if (!userTerritoryIds.has(territoryId)) {
-              await deleteDoc(doc(db, `users/${user.uid}/notifications`, notifId));
-            }
-          }
-        }
-      } catch (error) {
-        console.warn("Erro ao limpar notificações órfãs de atraso:", error);
       }
 
       setMyOverdueTerritories(overdueList);
     }, (error) => {
-      console.warn("Erro ao sincronizar notificações de atraso:", error);
+      console.warn("Erro ao monitorar territórios atrasados:", error);
     });
 
     return () => unsub();
@@ -497,84 +464,13 @@ function DashboardLayout({ children }: { children: ReactNode }) {
           sessionStorage.setItem(sessionKey, 'true');
         }
 
-        const usersRef = collection(db, 'users');
-        const qUsers = query(usersRef, where('congregationId', '==', user.congregationId));
-        const snapshot = await getDocs(qUsers);
-
-        const cutoffDate = subDays(new Date(), 365);
-        const usersToDelete: { uid: string; name: string; email?: string }[] = [];
-
-        snapshot.forEach((docSnap) => {
-          const uData = docSnap.data();
-          const uUid = docSnap.id;
-
-          // Nunca excluir o próprio admin
-          if (uUid === user.uid) return;
-
-          // Obter data da última atividade
-          let lastSeenDate: Date | null = null;
-          if (uData.lastSeen && typeof uData.lastSeen.toDate === 'function') {
-            lastSeenDate = uData.lastSeen.toDate();
-          } else if (uData.lastSeen?.seconds) {
-            lastSeenDate = new Date(uData.lastSeen.seconds * 1000);
-          } else if (typeof uData.lastSeen === 'string') {
-            lastSeenDate = new Date(uData.lastSeen);
-          } else if (uData.createdAt?.toDate) {
-            lastSeenDate = uData.createdAt.toDate();
-          } else if (uData.createdAt?.seconds) {
-            lastSeenDate = new Date(uData.createdAt.seconds * 1000);
-          }
-
-          // Se tiver última atividade e for anterior a 365 dias atrás, ou se for inativo e não tiver registro recente
-          const isOver365Days = lastSeenDate ? lastSeenDate < cutoffDate : (uData.status === 'inativo');
-
-          if (isOver365Days) {
-            usersToDelete.push({
-              uid: uUid,
-              name: uData.name || 'Sem nome',
-              email: uData.email,
-            });
-          }
+        const res = await authedFetch('/api/users/manage', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'cleanup_inactive' }),
         });
-
-        if (usersToDelete.length > 0) {
-          const deletedNames: string[] = [];
-
-          for (const u of usersToDelete) {
-            try {
-              // Tenta via Cloud Function primeiro se disponível
-              if (functions) {
-                try {
-                  const deleteUserAccount = httpsCallable(functions, 'deleteUserAccountV2');
-                  await deleteUserAccount({ userIdToDelete: u.uid });
-                } catch (fnErr) {
-                  console.warn("Exclusão por Cloud Function falhou, apagando via Firestore:", fnErr);
-                }
-              }
-
-              // Apaga documento do Firestore
-              await deleteDoc(doc(db, 'users', u.uid));
-
-              if (u.email) {
-                const emailClean = u.email.toLowerCase().trim();
-                await deleteDoc(doc(db, 'loginAttempts', emailClean)).catch(() => {});
-              }
-
-              await logEvent(
-                user.congregationId || "",
-                user.uid,
-                user.name,
-                'AUTO_CLEANUP_INACTIVE_USERS',
-                `Exclusão automática de usuário inativo há mais de 1 ano (365 dias): ${u.name} (${u.email || u.uid})`,
-                { deletedUserId: u.uid, reason: 'inactive_over_365_days' }
-              );
-
-              deletedNames.push(u.name);
-            } catch (err) {
-              console.error(`Erro ao apagar usuário inativo ${u.name}:`, err);
-            }
-          }
-
+        if (res.ok) {
+          const data = await res.json();
+          const deletedNames: string[] = Array.isArray(data?.deletedNames) ? data.deletedNames : [];
           if (deletedNames.length > 0) {
             const notifMsg = `${deletedNames.length} usuário(s) inativo(s) há mais de 1 ano (365 dias) foram excluídos automaticamente: ${deletedNames.join(', ')}.`;
             

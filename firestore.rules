@@ -1,154 +1,400 @@
 rules_version = '2';
 
 service cloud.firestore {
-    match /databases/{database}/documents {
+  match /databases/{database}/documents {
 
-        // --- FUNÇÕES AUXILIARES ---
-
-        function isAuth() {
-            return request.auth != null;
-        }
-
-        function userExists() {
-            return isAuth() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
-        }
-
-        function getUserData() {
-            return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-        }
-
-        function isOfCongregation(congId) {
-            return userExists() && getUserData().congregationId == congId;
-        }
-
-        function isAdmin() {
-            return userExists() && getUserData().role == 'Administrador';
-        }
-
-        // Papéis com poderes de gestão (aprovar usuários, designar territórios, etc.)
-        function isManager() {
-            return userExists() && ('role' in getUserData()) && getUserData().role in
-                ['Administrador', 'Dirigente', 'Servo de Territórios', 'Ajudante de Servo de Territórios'];
-        }
-
-        function isActive() {
-            return userExists() && getUserData().status == 'ativo';
-        }
-
-        // Membro ativo de uma congregação específica: requisito mínimo para
-        // criar/editar dados de território daquela congregação.
-        function isActiveMemberOf(congId) {
-            return isActive() && isOfCongregation(congId);
-        }
-
-        // Só permite a troca de papel (role) de um usuário se:
-        // - o papel não estiver mudando, OU
-        // - quem está editando é Administrador, OU
-        // - quem está editando é gestor (não-Admin) e nem o papel antigo nem o
-        //   novo são 'Administrador' (evita promover ou mexer em um Admin).
-        function isRoleChangeAllowed(oldRole, newRole) {
-            return oldRole == newRole
-                || isAdmin()
-                || (isManager() && oldRole != 'Administrador' && newRole != 'Administrador');
-        }
-
-        // --- REGRAS POR COLEÇÃO ---
-
-        match /congregations/{congId} {
-            // Leitura pública: necessária para as páginas de visitante (QR code)
-            // e para checagem de número de congregação duplicado no cadastro.
-            allow read: if true;
-
-            // Qualquer pessoa autenticada pode criar uma nova congregação
-            // (fluxo de "Nova Congregação" no cadastro).
-            allow create: if isAuth();
-
-            // Permite atualização da congregação por membros ativos ou por visitantes via link público (contadores totalHousesDone)
-            allow update: if true;
-
-            // Exclusão de congregação é destrutiva demais para o cliente decidir
-            // sozinho: deve passar por uma Cloud Function que audite e limpe
-            // todas as subcoleções corretamente.
-            allow delete: if false;
-
-            // Histórico de Auditoria: só quem gerencia a congregação pode ler;
-            // criação é permitida (para registrar a própria ação de um membro
-            // ativo), mas nunca alteração/remoção, para preservar a integridade do log.
-            match /auditLogs/{logId} {
-                allow read: if isManager() && isOfCongregation(congId);
-                allow create: if isActiveMemberOf(congId);
-                allow update, delete: if false;
-            }
-
-            match /territories/{terrId} {
-                allow read: if true; // necessário para páginas públicas de visitante
-                allow create, delete: if isActiveMemberOf(congId);
-                allow update: if true; // visitantes e membros atualizam progresso em campo
-
-                match /quadras/{quadraId} {
-                    allow read: if true;
-                    allow write: if true;
-
-                    match /casas/{casaId} {
-                        allow read: if true;
-                        allow write: if true;
-                    }
-                }
-
-                match /activityHistory/{activityId} {
-                    allow read, write: if true;
-                }
-            }
-        }
-
-        match /users/{userId} {
-            // Leitura: qualquer pessoa autenticada pode ver perfis (usado para
-            // exibir nomes/atribuições). Para restringir mais, troque por
-            // isOfCongregation(resource.data.congregationId).
-            allow read: if isAuth();
-
-            // Criação do próprio documento de perfil (etapa de cadastro).
-            allow create: if isAuth() && request.auth.uid == userId;
-
-            // Autoatualização: o próprio usuário pode editar seu perfil,
-            // MAS nunca o próprio papel, status ou congregação — isso fecha a
-            // brecha de escalonamento de privilégio.
-            allow update: if isAuth() && request.auth.uid == userId
-                && request.resource.data.role == resource.data.role
-                && request.resource.data.status == resource.data.status
-                && request.resource.data.congregationId == resource.data.congregationId;
-
-            // Gestores podem editar membros da MESMA congregação, sem poder
-            // mudar a congregação do usuário e respeitando isRoleChangeAllowed
-            // (só Admin promove/edita um Admin).
-            allow update: if isManager()
-                && isOfCongregation(resource.data.congregationId)
-                && request.resource.data.congregationId == resource.data.congregationId
-                && isRoleChangeAllowed(resource.data.role, request.resource.data.role);
-
-            allow delete: if isAdmin() && isOfCongregation(resource.data.congregationId);
-
-            match /notifications/{notifId} {
-                allow read, write: if isAuth() && (request.auth.uid == userId || isManager());
-            }
-        }
-
-        // Tokens de redefinição de senha: extremamente sensíveis. Só as Cloud
-        // Functions (via Admin SDK, que ignora as regras) podem lê-los/escrevê-los.
-        match /resetTokens/{tokenId} {
-            allow read, write: if false;
-        }
-
-        // Contador de tentativas de login: também deve ser gerido só pelo
-        // backend, para não permitir que um atacante zere seu próprio bloqueio.
-        match /loginAttempts/{email} {
-            allow read, write: if false;
-        }
-
-        match /feedbacks/{feedbackId} {
-            allow read: if isAdmin();
-            allow create: if isAuth();
-            allow update, delete: if false;
-        }
+    // =========================================================================
+    // NEGAÇÃO PADRÃO
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
     }
+
+    // =========================================================================
+    // FUNÇÕES AUXILIARES DE AUTENTICAÇÃO E AUTORIZAÇÃO
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Contas internas nunca podem ser anônimas.
+    // NOTA sobre email_verified: não exigido globalmente para não trancar
+    // contas ativas legadas (e-mail/senha) ainda não verificadas.
+    function isNonAnonymous() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isNonAnonymous() && exists(userDocPath());
+    }
+
+    function callerData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActive() {
+      return hasUserDoc() && callerData().status == 'ativo';
+    }
+
+    function callerCong() {
+      return callerData().congregationId;
+    }
+
+    function callerRole() {
+      return callerData().role;
+    }
+
+    function isSameCong(congId) {
+      return isActive() && callerCong() == congId;
+    }
+
+    // Administrador ativo da própria congregação
+    function isAdmin(congId) {
+      return isSameCong(congId) && callerRole() == 'Administrador';
+    }
+
+    // Servo de Territórios ou Administrador ativos da própria congregação
+    function isTerritoryServant(congId) {
+      return isSameCong(congId)
+        && callerRole() in ['Administrador', 'Servo de Territórios'];
+    }
+
+    // Dirigente (inclui aliases legados Ancião e Servo Ministerial),
+    // Servo de Territórios ou Administrador ativos da própria congregação
+    function isLeader(congId) {
+      return isSameCong(congId)
+        && callerRole() in [
+          'Administrador',
+          'Servo de Territórios',
+          'Dirigente',
+          'Ancião',
+          'Servo Ministerial'
+        ];
+    }
+
+    // Qualquer membro ativo da própria congregação (Publicador, Ajudante e acima)
+    function isActiveMember(congId) {
+      return isSameCong(congId)
+        && callerRole() in [
+          'Administrador',
+          'Servo de Territórios',
+          'Dirigente',
+          'Ancião',
+          'Servo Ministerial',
+          'Ajudante de Servo de Territórios',
+          'Publicador'
+        ];
+    }
+
+    function isValidEmailMatch(emailValue) {
+      return emailValue is string
+        && request.auth.token.email != null
+        && emailValue.lower() == request.auth.token.email.lower();
+    }
+
+    // =========================================================================
+    // USUÁRIOS
+    // =========================================================================
+    match /users/{userId} {
+      // Leitura do documento completo: apenas o próprio usuário (não anônimo)
+      // ou Administrador ativo da mesma congregação.
+      // Dirigentes e demais papéis usam /api/users/directory (dados mínimos).
+      allow get: if isNonAnonymous() && (
+        request.auth.uid == userId
+        || (
+          hasUserDoc()
+          && callerData().status == 'ativo'
+          && callerData().role == 'Administrador'
+          && resource.data.congregationId == callerData().congregationId
+        )
+      );
+
+      allow list: if isNonAnonymous()
+        && isActive()
+        && callerRole() == 'Administrador'
+        && resource.data.congregationId == callerCong();
+
+      // Criação de perfil travada: somente o próprio usuário não anônimo,
+      // papel fixo Publicador, status fixo pendente, congregação existente,
+      // e-mail da própria conta e lista fechada de campos.
+      // Criar nova congregação + virar Administrador ativo só ocorre via
+      // servidor (/api/congregations/create).
+      allow create: if isNonAnonymous()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'uid',
+          'name',
+          'email',
+          'whatsapp',
+          'congregationId',
+          'role',
+          'status',
+          'createdAt',
+          'updatedAt',
+          'lastSeen',
+          'acceptedLGPD',
+          'acceptedLGPDAt',
+          'photoURL'
+        ])
+        && (!('uid' in request.resource.data) || request.resource.data.uid == userId)
+        && request.resource.data.role == 'Publicador'
+        && request.resource.data.status == 'pendente'
+        && request.resource.data.congregationId is string
+        && request.resource.data.congregationId.size() > 0
+        && exists(/databases/$(database)/documents/congregations/$(request.resource.data.congregationId))
+        && isValidEmailMatch(request.resource.data.email)
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 120
+        && (!('whatsapp' in request.resource.data) || (request.resource.data.whatsapp is string && request.resource.data.whatsapp.size() <= 30))
+        && (!('acceptedLGPD' in request.resource.data) || request.resource.data.acceptedLGPD is bool)
+        && (!('photoURL' in request.resource.data) || request.resource.data.photoURL == null || request.resource.data.photoURL is string);
+
+      // Atualização pelo próprio usuário: somente campos pessoais seguros.
+      // Mudança de papel, status, congregação e aprovação/promoção acontecem
+      // exclusivamente via servidor (/api/users/manage), garantindo proteção
+      // transacional do último Administrador e registro de auditoria.
+      allow update: if isNonAnonymous()
+        && request.auth.uid == userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name',
+          'whatsapp',
+          'photoURL',
+          'lastSeen',
+          'updatedAt',
+          'acceptedLGPD',
+          'acceptedLGPDAt',
+          'fcmToken',
+          'fcmTokens',
+          'pushNotificationsEnabled',
+          'notificationPromptHandled',
+          'pushSubscriptionUpdated'
+        ])
+        && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 120))
+        && (!('whatsapp' in request.resource.data) || (request.resource.data.whatsapp is string && request.resource.data.whatsapp.size() <= 30))
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.status == resource.data.status
+        && request.resource.data.congregationId == resource.data.congregationId;
+
+      // Exclusão somente via servidor (/api/users/manage) com proteção do último Admin
+      allow delete: if false;
+
+      // Tokens de dispositivos para push: somente o próprio usuário não anônimo
+      match /devices/{deviceId} {
+        allow read, delete: if isNonAnonymous() && request.auth.uid == userId;
+        allow create, update: if isNonAnonymous()
+          && request.auth.uid == userId
+          && request.resource.data.token is string
+          && request.resource.data.token.size() > 10
+          && request.resource.data.token.size() <= 4096;
+      }
+
+      // Notificações internas: somente dono lê/marca/exclui.
+      // Criação permitida ao próprio usuário ou a liderança ativa (Dirigente+)
+      // DA MESMA congregação do destinatário.
+      match /notifications/{notificationId} {
+        allow read, delete: if isNonAnonymous() && request.auth.uid == userId;
+        allow update: if isNonAnonymous()
+          && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt']);
+        allow create: if isNonAnonymous()
+          && isActive()
+          && (
+            request.auth.uid == userId
+            || (
+              isLeader(callerCong())
+              && exists(/databases/$(database)/documents/users/$(userId))
+              && get(/databases/$(database)/documents/users/$(userId)).data.congregationId == callerCong()
+            )
+          );
+      }
+    }
+
+    // =========================================================================
+    // CONGREGAÇÕES
+    // =========================================================================
+    match /congregations/{congId} {
+      // Sem leitura pública ou listagem aberta.
+      // Busca por número no cadastro usa /api/congregations/lookup.
+      // Usuário pendente lê dados mínimos via /api/users/waiting-contacts.
+      allow get: if isActiveMember(congId);
+      allow list: if false;
+
+      // Criação de nova congregação exclusiva via /api/congregations/create
+      allow create: if false;
+
+      // Atualização:
+      // - Administrador ativo: edita configurações da própria congregação
+      // - Servo de Territórios / Dirigente ativo: atualiza contadores de território/casas
+      // - Publicador / Ajudante ativo: apenas contadores de casas ao trabalhar território
+      allow update: if isAdmin(congId)
+        || (
+          isTerritoryServant(congId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalHouses',
+            'totalHousesDone',
+            'territoryCount',
+            'ruralTerritoryCount',
+            'lastUpdate',
+            'peakOnlineUsers'
+          ])
+        )
+        || (
+          isLeader(congId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalHouses',
+            'totalHousesDone',
+            'lastUpdate',
+            'peakOnlineUsers'
+          ])
+        )
+        || (
+          isActiveMember(congId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalHouses',
+            'totalHousesDone',
+            'lastUpdate'
+          ])
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // TOKENS DE VISITANTE (estritamente servidor/Admin SDK)
+      // -----------------------------------------------------------------------
+      match /visitorTokens/{tokenId} {
+        allow read, write: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // LOGS DE AUDITORIA (Histórico — somente Admin lê, imutável)
+      // -----------------------------------------------------------------------
+      match /auditLogs/{logId} {
+        allow read: if isAdmin(congId);
+        allow create: if isActiveMember(congId)
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.action is string
+          && request.resource.data.details is string;
+        allow update, delete: if false;
+      }
+
+      // -----------------------------------------------------------------------
+      // TERRITÓRIOS
+      // -----------------------------------------------------------------------
+      match /territories/{territoryId} {
+        // Visitantes acessam apenas o território do token via /api/visitor/*
+        allow read: if isActiveMember(congId);
+
+        // Criar e excluir território: Servo de Territórios ou Administrador
+        allow create, delete: if isTerritoryServant(congId);
+
+        // Atualizar território:
+        // - Servo de Territórios / Administrador: edição completa
+        // - Dirigente (e Ancião/Servo Ministerial): designação, devolução, cobrança e progresso
+        // - Publicador / Ajudante: apenas progresso/casas e registros rurais
+        allow update: if isTerritoryServant(congId)
+          || (
+            isLeader(congId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status',
+              'assignment',
+              'assignmentHistory',
+              'lastCompletedAt',
+              'lastUpdate',
+              'lastWorkedAt',
+              'lastWorkedTimestamp',
+              'stats',
+              'progress',
+              'workLogs',
+              'description'
+            ])
+          )
+          || (
+            isActiveMember(congId)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'stats',
+              'progress',
+              'lastUpdate',
+              'lastWorkedAt',
+              'lastWorkedTimestamp',
+              'workLogs'
+            ])
+          );
+
+        // ---------------------------------------------------------------------
+        // QUADRAS
+        // ---------------------------------------------------------------------
+        match /quadras/{quadraId} {
+          allow read: if isActiveMember(congId);
+          allow create, delete: if isTerritoryServant(congId);
+          allow update: if isTerritoryServant(congId)
+            || (
+              isActiveMember(congId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'totalHouses',
+                'housesDone',
+                'lastUpdate'
+              ])
+            );
+
+          // -------------------------------------------------------------------
+          // CASAS
+          // -------------------------------------------------------------------
+          match /casas/{casaId} {
+            allow read, create, update, delete: if isActiveMember(congId);
+          }
+        }
+
+        // ---------------------------------------------------------------------
+        // HISTÓRICO DE ATIVIDADE DO TERRITÓRIO
+        // ---------------------------------------------------------------------
+        match /activityHistory/{activityId} {
+          allow read: if isActiveMember(congId);
+          allow create: if (
+            isActiveMember(congId)
+            && request.resource.data.userId == request.auth.uid
+            && request.resource.data.type is string
+          ) || (
+            isAdmin(congId)
+            && request.resource.data.type is string
+          );
+          // Imutável para usuários comuns; exclusão apenas por Administrador
+          // (ou via reversão/limpeza do território).
+          allow update: if false;
+          allow delete: if isAdmin(congId);
+        }
+      }
+    }
+
+    // =========================================================================
+    // FEEDBACKS (escopado à congregação)
+    // =========================================================================
+    match /feedbacks/{feedbackId} {
+      allow create: if isNonAnonymous()
+        && isActive()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.congregationId == callerCong();
+      allow read: if isNonAnonymous()
+        && isActive()
+        && callerRole() == 'Administrador'
+        && resource.data.congregationId == callerCong();
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // COLEÇÕES SENSÍVEIS (mantidas totalmente fechadas no cliente)
+    // =========================================================================
+    match /resetTokens/{tokenId} {
+      allow read, write: if false;
+    }
+
+    match /loginAttempts/{email} {
+      allow read, write: if false;
+    }
+  }
 }

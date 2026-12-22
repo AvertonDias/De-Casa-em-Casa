@@ -5,7 +5,7 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, sendPasswordResetEmail, signOut } from 'firebase/auth';
 import { auth, db } from '@/lib/firebase';
-import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import Link from 'next/link';
 import { Eye, EyeOff, AlertTriangle, Loader, RefreshCcw } from 'lucide-react';
 import { useUser } from '@/contexts/UserContext';
@@ -58,22 +58,10 @@ export default function UniversalLoginPage() {
     setLoading(true);
 
     try {
-      // 1. Verificar se a conta está bloqueada por excesso de tentativas (Firestore + localStorage)
-      const attemptRef = doc(db, 'loginAttempts', targetEmail);
-      let firestoreAttempts = 0;
-      try {
-        const attemptSnap = await getDoc(attemptRef);
-        if (attemptSnap.exists()) {
-          firestoreAttempts = attemptSnap.data().attempts || 0;
-        }
-      } catch (dbErr) {
-        console.warn("Não foi possível verificar tentativas via Firestore (usando fallback local):", dbErr);
-      }
-
+      // 1. Verificar se a conta está bloqueada por excesso de tentativas (localStorage; coleção loginAttempts é fechada no cliente)
       const localAttempts = typeof window !== 'undefined' ? Number(localStorage.getItem(`login_attempts_${targetEmail}`) || 0) : 0;
-      const effectiveAttempts = Math.max(firestoreAttempts, localAttempts);
 
-      if (effectiveAttempts >= 5) {
+      if (localAttempts >= 5) {
         setError(
           "Conta bloqueada devido a 5 tentativas de login incorretas consecutivas. Um e-mail de liberação e redefinição de senha foi enviado. Por favor, acesse seu e-mail para desbloquear."
         );
@@ -91,14 +79,9 @@ export default function UniversalLoginPage() {
       // 2. Realizar login com Firebase Auth
       await signInWithEmailAndPassword(auth, targetEmail, password);
       
-      // 3. Se obteve sucesso, apagar o documento de tentativas (Firestore e localStorage)
+      // 3. Se obteve sucesso, limpar contador local de tentativas
       if (typeof window !== 'undefined') {
         localStorage.removeItem(`login_attempts_${targetEmail}`);
-      }
-      try {
-        await deleteDoc(attemptRef);
-      } catch (delErr) {
-        console.warn("Não foi possível excluir o histórico de tentativas de login no Firestore:", delErr);
       }
 
     } catch (err: any) {
@@ -113,33 +96,11 @@ export default function UniversalLoginPage() {
       const isPasswordError = err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password';
       
       if (isPasswordError) {
-        let currentAttempts = typeof window !== 'undefined' ? Number(localStorage.getItem(`login_attempts_${targetEmail}`) || 0) : 0;
-        
-        try {
-          const attemptRef = doc(db, 'loginAttempts', targetEmail);
-          const attemptSnap = await getDoc(attemptRef);
-          if (attemptSnap.exists()) {
-            currentAttempts = Math.max(currentAttempts, attemptSnap.data().attempts || 0);
-          }
-        } catch (dbErr) {
-          console.warn("Consulta Firestore indisponível para contagem de tentativas:", dbErr);
-        }
-
+        const currentAttempts = typeof window !== 'undefined' ? Number(localStorage.getItem(`login_attempts_${targetEmail}`) || 0) : 0;
         const newAttempts = currentAttempts + 1;
 
         if (typeof window !== 'undefined') {
           localStorage.setItem(`login_attempts_${targetEmail}`, String(newAttempts));
-        }
-
-        try {
-          const attemptRef = doc(db, 'loginAttempts', targetEmail);
-          await setDoc(attemptRef, {
-            email: targetEmail,
-            attempts: newAttempts,
-            lastAttempt: new Date()
-          }, { merge: true });
-        } catch (dbErr) {
-          console.warn("Não foi possível salvar contagem de tentativas no Firestore:", dbErr);
         }
         
         if (newAttempts >= 5) {

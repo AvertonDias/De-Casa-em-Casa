@@ -3,9 +3,10 @@
 import { useState, useEffect } from 'react';
 import { useUser } from '@/contexts/UserContext';
 import { db, auth, rtdb, functions } from '@/lib/firebase';
+import { authedFetch } from '@/lib/apiClient';
 import { collection, query, where, onSnapshot, doc, updateDoc, arrayUnion, arrayRemove, Timestamp, deleteField, orderBy, runTransaction, getDoc, addDoc, serverTimestamp } from 'firebase/firestore';
 import Link from 'next/link';
-import { Search, MoreVertical, CheckCircle, RotateCw, Map, Trees, BookUser, MessageCircle, History, Loader, X, Filter, Sparkles } from 'lucide-react';
+import { Search, MoreVertical, CheckCircle, RotateCw, Map, Trees, BookUser, MessageCircle, History, Loader, X, Filter, Sparkles, AlertTriangle } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
@@ -49,6 +50,7 @@ export default function TerritoryAssignmentPanel() {
   const { toast } = useToast();
   const [territories, setTerritories] = useState<Territory[]>([]);
   const [users, setUsers] = useState<AppUser[]>([]);
+  const [directoryError, setDirectoryError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   
   const [searchTerm, setSearchTerm] = useState('');
@@ -82,17 +84,30 @@ export default function TerritoryAssignmentPanel() {
   
   useEffect(() => {
     if (!currentUser?.congregationId) return;
-    const usersRef = collection(db, 'users');
-    const q = query(usersRef, where('congregationId', '==', currentUser.congregationId));
-    
-    const unsub = onSnapshot(q, (snapshot) => {
-      const usersData = snapshot.docs.map(doc => ({ uid: doc.id, ...doc.data() } as AppUser));
-      usersData.sort((a, b) => a.name.localeCompare(b.name));
-      setUsers(usersData);
-    });
+    let cancelled = false;
+    authedFetch('/api/users/directory')
+      .then(async (res) => {
+        if (cancelled) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setDirectoryError(
+            data?.error || 'Não foi possível carregar a lista de membros para designação.'
+          );
+          return;
+        }
+        setDirectoryError(null);
+        const usersData = (Array.isArray(data.users) ? data.users : []) as AppUser[];
+        usersData.sort((a, b) => a.name.localeCompare(b.name));
+        setUsers(usersData);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDirectoryError('Falha de conexão ao carregar a lista de membros.');
+        }
+      });
 
-    return () => unsub();
-  }, [currentUser]);
+    return () => { cancelled = true; };
+  }, [currentUser?.congregationId]);
 
   const handleSaveAssignment = async (territoryId: string, assignedUser: { uid: string; name: string }, assignmentDate: string, dueDate: string) => {
     if (!currentUser?.congregationId) return;
@@ -172,9 +187,9 @@ export default function TerritoryAssignmentPanel() {
                 const notifTitle = isReassignment ? "Você recebeu uma transferência!" : "Você recebeu um novo território!";
                 const notifBody = `O território "${currentTerritory?.number} - ${currentTerritory?.name}" foi designado para você.`;
 
-                // 1. Salvar notificação no Firestore do usuário (agora permitido pelas regras do Firestore)
+                // 1. Salvar notificação no Firestore do usuário (caminho único de gravação)
                 const userNotifRef = collection(db, `users/${assignedUserId}/notifications`);
-                await addDoc(userNotifRef, {
+                const notifDocRef = await addDoc(userNotifRef, {
                     title: notifTitle,
                     body: notifBody,
                     link: territoryLink,
@@ -183,13 +198,18 @@ export default function TerritoryAssignmentPanel() {
                     createdAt: serverTimestamp()
                 });
 
-                // 2. Disparar notificação Push para FCM/Dispositivo
-                sendPushNotification({
+                // 2. Disparar notificação Push para FCM/Dispositivo (passando notifId para a API não duplicar)
+                void sendPushNotification({
                     userId: assignedUserId,
                     title: notifTitle,
                     body: notifBody,
                     link: territoryLink,
-                    type: 'territory_assigned'
+                    type: 'territory_assigned',
+                    notifId: notifDocRef.id
+                }).then((pushResult) => {
+                    if (!pushResult.success) {
+                        console.warn("Push de designação não entregue:", pushResult.reason || pushResult.error);
+                    }
                 });
             } catch (notifErr) {
                 console.warn("Não foi possível enviar notificação para o usuário designado:", notifErr);
@@ -419,6 +439,13 @@ export default function TerritoryAssignmentPanel() {
             )}
         </div>
 
+        {directoryError && (
+          <div className="mb-6 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-start gap-2.5 text-xs sm:text-sm">
+            <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+            <p className="text-foreground/90 leading-relaxed">{directoryError}</p>
+          </div>
+        )}
+
         <div className="flex flex-col gap-6 mb-8">
             <div className="flex flex-wrap items-center gap-2 p-2 bg-muted/30 rounded-lg border border-border/20">
                 <FilterButton label="Todos" value="all" currentFilter={typeFilter} setFilter={setTypeFilter} />
@@ -480,7 +507,7 @@ export default function TerritoryAssignmentPanel() {
                           </div>
                        </div>
                        <div className="flex items-center justify-end gap-1 ml-2">
-                           {(currentUser?.role === 'Administrador' || currentUser?.role === 'Servo de Territórios' || currentUser?.role === 'Ajudante de Servo de Territórios') && (
+                           {['Administrador', 'Servo de Territórios', 'Dirigente', 'Ancião', 'Servo Ministerial'].includes(currentUser?.role || '') && (
                             <DropdownMenu>
                                 <DropdownMenuTrigger asChild><button className="p-2 rounded-full hover:bg-white/10"><MoreVertical size={20} /></button></DropdownMenuTrigger>
                                 <DropdownMenuContent className="w-56" align="end">

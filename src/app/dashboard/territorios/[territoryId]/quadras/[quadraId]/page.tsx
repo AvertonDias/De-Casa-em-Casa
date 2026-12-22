@@ -275,11 +275,15 @@ function QuadraDetailPage({ params }: QuadraDetailPageProps) {
             });
 
         } else {
-            const activityLogIdToDelete = casaDoc.data().activityLogId;
-            if (activityLogIdToDelete) {
-                const logToDeleteRef = doc(activityHistoryRef, activityLogIdToDelete);
-                transaction.delete(logToDeleteRef);
-            }
+            const newActivityRef = doc(activityHistoryRef);
+            transaction.set(newActivityRef, {
+                type: "unmark",
+                activityDate: Timestamp.now(),
+                description: `Desmarcou a casa ${casa.number} (da ${quadraDoc.data().name}).`,
+                userId: user.uid,
+                userName: user.name,
+                createdAt: serverTimestamp(),
+            });
 
             transaction.update(casaRef, {
                 status: false,
@@ -381,6 +385,7 @@ function QuadraDetailPage({ params }: QuadraDetailPageProps) {
           type: "delete",
           activityDate: Timestamp.now(),
           description: `Excluiu a casa ${casaToDelete.number} (da ${quadraDoc.data().name || 'quadra'}).`,
+          userId: user.uid,
           userName: rawName,
           user: rawName,
           createdAt: serverTimestamp(),

@@ -1,12 +1,72 @@
 rules_version = '2';
+
 service firebase.storage {
   match /b/{bucket}/o {
-    // A leitura continua pública para as imagens aparecerem no app
-    match /territory_cards/{allPaths=**} {
-      allow read;
+
+    // =========================================================================
+    // FUNÇÕES AUXILIARES (verificam perfil ativo no Firestore)
+    // =========================================================================
+    function isNonAnonymous() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
-    
-    // NINGUÉM pode escrever diretamente. Apenas através de uma URL Assinada.
-    allow write: if false;
+
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveMember(congId) {
+      return isNonAnonymous()
+        && userDoc().data.status == 'ativo'
+        && userDoc().data.congregationId == congId
+        && userDoc().data.role in [
+          'Administrador',
+          'Servo de Territórios',
+          'Dirigente',
+          'Ancião',
+          'Servo Ministerial',
+          'Ajudante de Servo de Territórios',
+          'Publicador'
+        ];
+    }
+
+    function isTerritoryServantOrAdmin(congId) {
+      return isActiveMember(congId)
+        && userDoc().data.role in ['Administrador', 'Servo de Territórios'];
+    }
+
+    function isAllowedImage(maxBytes) {
+      return request.resource.size <= maxBytes
+        && request.resource.contentType in ['image/png', 'image/jpeg', 'image/webp'];
+    }
+
+    // =========================================================================
+    // CARTÕES DE TERRITÓRIO (escopados por congregação e território)
+    // Visitantes lêem apenas o cartão do próprio território via /api/visitor/card
+    // (Admin SDK com token válido) — sem leitura pública no Storage.
+    // =========================================================================
+    match /congregations/{congId}/territories/{territoryId}/cards/{fileName} {
+      allow read: if isActiveMember(congId);
+      allow write: if isTerritoryServantOrAdmin(congId) && isAllowedImage(5 * 1024 * 1024);
+      allow delete: if isTerritoryServantOrAdmin(congId);
+    }
+
+    // =========================================================================
+    // AVATARES DE PERFIL (escopados por congregação e usuário)
+    // =========================================================================
+    match /congregations/{congId}/avatars/{userId}/{fileName} {
+      allow read: if isActiveMember(congId);
+      allow write: if isActiveMember(congId)
+        && request.auth.uid == userId
+        && isAllowedImage(2 * 1024 * 1024);
+      allow delete: if isActiveMember(congId) && request.auth.uid == userId;
+    }
+
+    // =========================================================================
+    // NEGAÇÃO PADRÃO (inclui caminhos legados territory_cards/ e debug_uploads/)
+    // =========================================================================
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
   }
 }

@@ -3,13 +3,13 @@
 import { useState, Suspense, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useUser } from '@/contexts/UserContext';
-import { db, functions } from '@/lib/firebase';
+import { db } from '@/lib/firebase';
 import { useToast } from "@/hooks/use-toast";
 import { maskPhone } from '@/lib/utils';
 import { LoadingScreen } from '@/components/LoadingScreen';
 import withAuth from '@/components/withAuth';
-import { doc, setDoc, serverTimestamp, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { authedFetch, lookupCongregationByNumber } from '@/lib/apiClient';
 import { Footer } from '@/components/Footer';
 import { Loader, Building2, LogOut, Users, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { TutorialButton } from '@/components/TutorialButton';
@@ -65,9 +65,8 @@ function CompleteProfileContent() {
         setError(null);
 
         try {
-            const getCongId = httpsCallable(functions, 'getCongregationIdByNumberV2');
-            const result = await getCongId({ congregationNumber: cleanCongNumber });
-            const { congregationId } = result.data as { congregationId: string };
+            const lookup = await lookupCongregationByNumber(cleanCongNumber);
+            const congregationId = lookup.exists ? (lookup.congregationId || '') : '';
 
             if (!congregationId) {
                 throw new Error("Congregação não encontrada. Verifique o número digitado.");
@@ -75,6 +74,7 @@ function CompleteProfileContent() {
 
             const userDocRef = doc(db, "users", user.uid);
             await setDoc(userDocRef, {
+                uid: user.uid,
                 name: user.name,
                 email: user.email.toLowerCase().trim(),
                 whatsapp: cleanWhatsapp,
@@ -82,10 +82,11 @@ function CompleteProfileContent() {
                 role: "Publicador",
                 status: "pendente",
                 createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
                 lastSeen: serverTimestamp(),
                 acceptedLGPD: acceptedLgpd,
                 acceptedLGPDAt: acceptedLgpd ? serverTimestamp() : null
-            }, { merge: true });
+            });
 
             toast({
                 title: 'Solicitação enviada!',
@@ -117,9 +118,8 @@ function CompleteProfileContent() {
         setError(null);
 
         try {
-            const congQuery = query(collection(db, "congregations"), where("number", "==", cleanCongNumber));
-            const congSnap = await getDocs(congQuery);
-            if (!congSnap.empty) {
+            const lookup = await lookupCongregationByNumber(cleanCongNumber);
+            if (lookup.exists) {
                 const msg = "Este número de congregação já está em uso por outra congregação cadastrada. Se a sua congregação já existe no sistema, selecione a opção 'Entrar em uma Congregação'.";
                 setError(msg);
                 toast({
@@ -131,33 +131,20 @@ function CompleteProfileContent() {
                 return;
             }
 
-            const newCongRef = await addDoc(collection(db, "congregations"), {
-                name: congregationName.trim(),
-                number: cleanCongNumber,
-                territoryCount: 0,
-                ruralTerritoryCount: 0,
-                totalQuadras: 0,
-                totalHouses: 0,
-                totalHousesDone: 0,
-                createdAt: serverTimestamp(),
-                lastUpdate: serverTimestamp(),
-                defaultAssignmentMonths: 2,
-                whatsappEnabled: true
+            const createRes = await authedFetch('/api/congregations/create', {
+                method: 'POST',
+                body: JSON.stringify({
+                    congregationName: congregationName.trim(),
+                    congregationNumber: cleanCongNumber,
+                    userName: user.name,
+                    whatsapp: cleanWhatsapp,
+                    acceptedLGPD: acceptedLgpd,
+                }),
             });
-
-            const userDocRef = doc(db, "users", user.uid);
-            await setDoc(userDocRef, {
-                name: user.name,
-                email: user.email.toLowerCase().trim(),
-                whatsapp: cleanWhatsapp,
-                congregationId: newCongRef.id,
-                role: "Administrador",
-                status: "ativo",
-                createdAt: serverTimestamp(),
-                lastSeen: serverTimestamp(),
-                acceptedLGPD: acceptedLgpd,
-                acceptedLGPDAt: acceptedLgpd ? serverTimestamp() : null
-            }, { merge: true });
+            const createData = await createRes.json().catch(() => ({}));
+            if (!createRes.ok) {
+                throw new Error(createData?.error || 'Não foi possível criar a congregação.');
+            }
 
             toast({ title: 'Congregação Criada!', description: 'Você agora é o administrador.' });
 

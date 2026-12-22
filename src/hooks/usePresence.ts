@@ -8,13 +8,21 @@ import { auth, rtdb } from '@/lib/firebase';
 
 export const usePresence = () => {
   useEffect(() => {
-    const managePresence = (firebaseUser: User | null) => {
-      if (!firebaseUser) return;
+    let cleanupConnected: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (firebaseUser: User | null) => {
+      if (cleanupConnected) {
+        cleanupConnected();
+        cleanupConnected = null;
+      }
+
+      // Visitantes/anônimos nunca gravam presença
+      if (!firebaseUser || firebaseUser.isAnonymous) return;
 
       const userStatusDatabaseRef = ref(rtdb, `/status/${firebaseUser.uid}`);
       const connectedRef = ref(rtdb, '.info/connected');
 
-      const listener = onValue(connectedRef, (snap) => {
+      cleanupConnected = onValue(connectedRef, (snap) => {
         if (snap.val() === true) {
           onDisconnect(userStatusDatabaseRef).set({
             state: 'offline',
@@ -23,24 +31,15 @@ export const usePresence = () => {
             set(userStatusDatabaseRef, {
               state: 'online',
               last_changed: serverTimestamp(),
-            });
-          }).catch(err => {
-            console.warn("Falha ao configurar presença on-disconnect:", err);
-          });
+            }).catch(() => {});
+          }).catch(() => {});
         }
       });
-      
-      // Retorna a função de limpeza para o onValue
-      return listener;
-    };
+    });
 
-    const unsubscribeAuth = onAuthStateChanged(auth, managePresence);
-
-    // A função de limpeza do useEffect cuidará de tudo
     return () => {
+      if (cleanupConnected) cleanupConnected();
       unsubscribeAuth();
-      // Não é mais necessário chamar a limpeza do listener aqui,
-      // pois a closure do onAuthStateChanged cuidará disso se necessário.
     };
   }, []);
 };

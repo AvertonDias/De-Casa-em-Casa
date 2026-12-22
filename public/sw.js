@@ -3,7 +3,7 @@
 importScripts("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js");
 
-const CACHE_NAME = 'de-casa-em-casa-cache-v11';
+const CACHE_NAME = 'de-casa-em-casa-cache-v13';
 const STATIC_ASSETS = [
   '/',
   '/dashboard',
@@ -17,14 +17,15 @@ const STATIC_ASSETS = [
   '/favicon.ico'
 ];
 
-// 1. Configuração do Firebase Cloud Messaging para segundo plano
+// 1. Configuração única do Firebase Cloud Messaging para segundo plano,
+// alinhada com src/lib/firebase.ts (mantenha igual às variáveis NEXT_PUBLIC_FIREBASE_* em produção).
 const firebaseConfig = {
   projectId: "appterritorios-e5bb5",
-  appId: "1:83629039662:web:42d410f411b2e9b33fffbf",
+  appId: "1:83629039662:web:028e1dc87bdd41f73fffbf",
   apiKey: "AIzaSyBKW1da2xBNH0TCrW0AoSbbGgX8-HI8WSI",
   authDomain: "appterritorios-e5bb5.firebaseapp.com",
   messagingSenderId: "83629039662",
-  storageBucket: "appterritorios-e5bb5.appspot.com",
+  storageBucket: "appterritorios-e5bb5.firebasestorage.app",
 };
 
 if (firebase.apps.length === 0) {
@@ -33,80 +34,82 @@ if (firebase.apps.length === 0) {
 
 const messaging = firebase.messaging();
 
-console.log('✅ [SW] Service Worker principal inicializado com sucesso.');
-console.log('📡 [SW FCM] Conexão ativa com Firebase Cloud Messaging (FCM) para escutar push da Vercel em segundo plano.');
+function resolveSafeTargetUrl(notification) {
+  const data = notification?.data || {};
+  const rawUrl =
+    data.url ||
+    data.link ||
+    data.FCM_MSG?.fcmOptions?.link ||
+    data.FCM_MSG?.data?.link ||
+    data.FCM_MSG?.data?.click_action ||
+    data.click_action ||
+    '/dashboard/notificacoes';
 
+  try {
+    const parsed = new URL(rawUrl, self.location.origin);
+    if (
+      parsed.origin === self.location.origin &&
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:')
+    ) {
+      return parsed.pathname + parsed.search + parsed.hash;
+    }
+  } catch (_err) {
+    // fallback seguro abaixo
+  }
+
+  return '/dashboard/notificacoes';
+}
+
+// Único handler de push em segundo plano: delegamos ao FCM (sem addEventListener('push') duplicado).
 messaging.onBackgroundMessage((payload) => {
-  console.log("[SW] Mensagem FCM recebida em segundo plano:", payload);
-
-  const notificationTitle = payload.notification?.title || payload.data?.title || "De Casa em Casa";
-  const uniqueTag = payload.notification?.tag || payload.data?.tag || ("de-casa-em-casa-" + Date.now() + "-" + Math.floor(Math.random() * 10000));
+  const notificationTitle = payload?.notification?.title || payload?.data?.title || "De Casa em Casa";
+  const targetUrl = resolveSafeTargetUrl({
+    data: {
+      link: payload?.data?.link || payload?.notification?.click_action || payload?.fcmOptions?.link,
+    },
+  });
+  const uniqueTag =
+    payload?.notification?.tag ||
+    payload?.data?.tag ||
+    (payload?.data?.notifId ? `dcec-${payload.data.notifId}` : `dcec-${Date.now()}`);
 
   const notificationOptions = {
-    body: payload.notification?.body || payload.data?.body || "",
-    icon: payload.notification?.icon || payload.data?.icon || "/images/Logo_v3.png",
-    badge: payload.notification?.badge || payload.data?.badge || "/images/De casa em casa pb.png",
+    body: payload?.notification?.body || payload?.data?.body || "",
+    icon: payload?.notification?.icon || payload?.data?.icon || "/images/Logo_v3.png",
+    badge: payload?.notification?.badge || payload?.data?.badge || "/images/De casa em casa pb.png",
     tag: uniqueTag,
     renotify: true,
+    requireInteraction: true,
     data: {
-      url: payload.data?.link || payload.notification?.click_action || "/dashboard/notificacoes"
-    }
+      url: targetUrl,
+      link: targetUrl,
+    },
   };
 
-  self.registration.showNotification(notificationTitle, notificationOptions);
-});
-
-self.addEventListener('push', (event) => {
-  if (!event.data) return;
-  try {
-    const payload = event.data.json();
-    console.log('[SW] Push bruto recebido em segundo plano:', payload);
-
-    const title = payload.notification?.title || payload.data?.title || payload.title || "De Casa em Casa";
-    const body = payload.notification?.body || payload.data?.body || payload.body || "";
-    const icon = payload.notification?.icon || payload.data?.icon || "/images/Logo_v3.png";
-    const badge = payload.notification?.badge || payload.data?.badge || "/images/De casa em casa pb.png";
-    const url = payload.data?.link || payload.notification?.click_action || payload.link || "/dashboard/notificacoes";
-    const tag = payload.notification?.tag || payload.data?.tag || ("de-casa-em-casa-" + Date.now() + "-" + Math.floor(Math.random() * 10000));
-
-    const options = {
-      body,
-      icon,
-      badge,
-      tag,
-      renotify: true,
-      data: { url }
-    };
-
-    event.waitUntil(
-      self.registration.getNotifications({ tag }).then((notifications) => {
-        if (!notifications || notifications.length === 0) {
-          return self.registration.showNotification(title, options);
-        }
-      })
-    );
-  } catch (err) {
-    console.warn('[SW] Erro ao processar push handler:', err);
-  }
+  return self.registration.showNotification(notificationTitle, notificationOptions);
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = '/dashboard/notificacoes';
+  const targetPath = resolveSafeTargetUrl(event.notification);
+  const targetHref = new URL(targetPath, self.location.origin).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if (client.url.includes(self.location.origin) && 'focus' in client) {
-          client.focus();
-          if ('navigate' in client) {
-            client.navigate(targetUrl);
-          }
-          return;
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          return client.focus().then((focusedClient) => {
+            if (focusedClient && 'navigate' in focusedClient) {
+              return focusedClient.navigate(targetHref);
+            }
+            if ('navigate' in client) {
+              return client.navigate(targetHref);
+            }
+          });
         }
       }
       if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
+        return self.clients.openWindow(targetHref);
       }
     })
   );
@@ -115,11 +118,9 @@ self.addEventListener('notificationclick', (event) => {
 // 2. Ciclo de Vida do Service Worker e Caching para Conexões Lentas/Instáveis
 
 self.addEventListener('install', (event) => {
-  console.log('[SW] Instalando Service Worker...');
   self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      console.log('[SW] Pré-carregando assets estáticos essenciais');
       return cache.addAll(STATIC_ASSETS).catch((err) => {
         console.warn('[SW] Falha ao pré-carregar alguns assets:', err);
       });
@@ -128,13 +129,11 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
-  console.log('[SW] Activando Service Worker...');
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cache) => {
           if (cache !== CACHE_NAME) {
-            console.log('[SW] Removendo cache antigo:', cache);
             return caches.delete(cache);
           }
         })
@@ -154,8 +153,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Ignorar requisições para o Firebase / Google API / Chrome Extensions e runtime de desenvolvimento do webpack
+  // Ignorar rotas de API, Firebase / Google API / Chrome Extensions e runtime de desenvolvimento do webpack
   if (
+    url.pathname.startsWith('/api/') ||
     url.hostname.includes('firestore.googleapis.com') ||
     url.hostname.includes('identitytoolkit.googleapis.com') ||
     url.hostname.includes('firebaseinstallations.googleapis.com') ||
@@ -185,18 +185,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Para navegação de páginas (HTML): Estratégia Network First com Timeout de 3s (Otimizado para redes lentas/instáveis)
+  // Para navegação de páginas (HTML): Estratégia Network First com Timeout de 3s
   if (request.mode === 'navigate' || request.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       new Promise((resolve) => {
         let isResolved = false;
 
-        // Timeout de 3 segundos para conexões muito lentas: entrega do cache imediatamente se a rede demorar
         const timeoutId = setTimeout(async () => {
           if (!isResolved) {
             const cachedResponse = await caches.match(request);
             if (cachedResponse) {
-              console.log('[SW] Conexão lenta detectada (>3s). Entregando resposta do cache:', url.pathname);
               isResolved = true;
               resolve(cachedResponse);
             }
@@ -221,7 +219,6 @@ self.addEventListener('fetch', (event) => {
             clearTimeout(timeoutId);
             if (!isResolved) {
               isResolved = true;
-              console.log('[SW] Falha de rede para navegação. Buscando no cache offline...');
               const cachedResponse = await caches.match(request);
               if (cachedResponse) return resolve(cachedResponse);
 

@@ -4,7 +4,8 @@ import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { auth, db } from '@/lib/firebase';
-import { doc, setDoc, getDoc, collection, query, where, getDocs, addDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
+import { authedFetch, lookupCongregationByNumber } from '@/lib/apiClient';
 import { useUser } from '@/contexts/UserContext';
 import Link from 'next/link';
 import { Eye, EyeOff, Loader, Building2, ArrowLeft, CheckCircle2 } from 'lucide-react';
@@ -113,10 +114,9 @@ export default function NewCongregationSignUpPage() {
     setLoading(true);
 
     try {
-      // 1. Verificar se o número de congregação já está cadastrado
-      const congQuery = query(collection(db, "congregations"), where("number", "==", cleanCongNumber));
-      const congSnap = await getDocs(congQuery);
-      if (!congSnap.empty) {
+      // 1. Verificar se o número de congregação já está cadastrado (via API segura)
+      const lookup = await lookupCongregationByNumber(cleanCongNumber);
+      if (lookup.exists) {
         const msg = "Este número de congregação já está em uso por outra congregação cadastrada. Se a sua congregação já usa o sistema, vá para a página de Cadastro para solicitar acesso.";
         setError(msg);
         toast({
@@ -136,42 +136,28 @@ export default function NewCongregationSignUpPage() {
         activeUser = userCredential.user;
       }
 
-      // 3. Cadastrar a nova congregação no Firestore
-      const newCongRef = await addDoc(collection(db, "congregations"), {
-        name: cleanCongName,
-        number: cleanCongNumber,
-        territoryCount: 0,
-        ruralTerritoryCount: 0,
-        totalQuadras: 0,
-        totalHouses: 0,
-        totalHousesDone: 0,
-        createdAt: serverTimestamp(),
-        lastUpdate: serverTimestamp(),
-        defaultAssignmentMonths: 2,
-        whatsappEnabled: true
+      // 3. Criar nova congregação e perfil Administrador ativo exclusivamente no servidor
+      const createRes = await authedFetch('/api/congregations/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          congregationName: cleanCongName,
+          congregationNumber: cleanCongNumber,
+          userName: targetName || activeUser.displayName || 'Administrador',
+          whatsapp: cleanWhatsapp,
+          acceptedLGPD: true,
+        }),
       });
-
-      // 4. Salvar usuário no Firestore como Administrador
-      await setDoc(doc(db, "users", activeUser.uid), {
-        uid: activeUser.uid,
-        name: targetName || activeUser.displayName || 'Administrador',
-        email: activeUser.email || targetEmail,
-        whatsapp: cleanWhatsapp,
-        congregationId: newCongRef.id,
-        role: "Administrador",
-        status: "ativo",
-        acceptedLGPD: true,
-        acceptedLGPDAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        lastSeen: serverTimestamp()
-      }, { merge: true });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) {
+        throw new Error(createData?.error || 'Não foi possível criar a congregação agora.');
+      }
 
       toast({
         title: "Congregação e conta criadas!",
         description: "Você foi definido como administrador da nova congregação.",
       });
 
-      // 5. Redirecionar diretamente para o Dashboard
+      // 4. Redirecionar diretamente para o Dashboard
       router.replace('/dashboard');
 
     } catch (err: any) {
@@ -239,10 +225,9 @@ export default function NewCongregationSignUpPage() {
         return;
       }
 
-      // Verificar se o número de congregação já existe
-      const congQuery = query(collection(db, "congregations"), where("number", "==", cleanCongNumber));
-      const congSnap = await getDocs(congQuery);
-      if (!congSnap.empty) {
+      // Verificar se o número de congregação já existe (via API segura)
+      const lookup = await lookupCongregationByNumber(cleanCongNumber);
+      if (lookup.exists) {
         const msg = "Este número de congregação já está em uso por outra congregação cadastrada. Se a sua congregação já usa o sistema, vá para a página de Cadastro para solicitar acesso.";
         setError(msg);
         toast({
@@ -268,35 +253,21 @@ export default function NewCongregationSignUpPage() {
         return;
       }
 
-      // Cadastrar a congregação
-      const newCongRef = await addDoc(collection(db, "congregations"), {
-        name: cleanCongName,
-        number: cleanCongNumber,
-        territoryCount: 0,
-        ruralTerritoryCount: 0,
-        totalQuadras: 0,
-        totalHouses: 0,
-        totalHousesDone: 0,
-        createdAt: serverTimestamp(),
-        lastUpdate: serverTimestamp(),
-        defaultAssignmentMonths: 2,
-        whatsappEnabled: true
+      // Criar congregação e perfil Administrador ativo no servidor
+      const createRes = await authedFetch('/api/congregations/create', {
+        method: 'POST',
+        body: JSON.stringify({
+          congregationName: cleanCongName,
+          congregationNumber: cleanCongNumber,
+          userName: name.trim() || firebaseUser.displayName || 'Administrador',
+          whatsapp: cleanWhatsapp,
+          acceptedLGPD: true,
+        }),
       });
-
-      // Criar/atualizar documento na coleção 'users' com perfil de administrador
-      await setDoc(userDocRef, {
-        uid: firebaseUser.uid,
-        name: name.trim() || firebaseUser.displayName || 'Administrador',
-        email: firebaseUser.email,
-        whatsapp: cleanWhatsapp,
-        congregationId: newCongRef.id,
-        role: "Administrador",
-        status: "ativo",
-        acceptedLGPD: true,
-        acceptedLGPDAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-        lastSeen: serverTimestamp()
-      }, { merge: true });
+      const createData = await createRes.json().catch(() => ({}));
+      if (!createRes.ok) {
+        throw new Error(createData?.error || 'Não foi possível criar a congregação agora.');
+      }
 
       toast({
         title: "Congregação e conta criadas!",

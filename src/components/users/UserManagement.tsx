@@ -1,13 +1,11 @@
 
 "use client";
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useUser } from '@/contexts/UserContext';
-import { db, auth, rtdb, functions } from '@/lib/firebase';
-import { collection, query, where, onSnapshot, doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { ref, onValue } from 'firebase/database';
-import { httpsCallable } from 'firebase/functions';
-import { Loader, Search, SlidersHorizontal, X, Users as UsersIcon, Wifi, Check, Trash2, Clock } from 'lucide-react';
+import { auth } from '@/lib/firebase';
+import { authedFetch } from '@/lib/apiClient';
+import { Loader, Search, SlidersHorizontal, X, Users as UsersIcon, Wifi, Check, Trash2, Clock, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { ConfirmationModal } from '@/components/ConfirmationModal';
 import { UserListItem } from './UserListItem';
@@ -15,10 +13,7 @@ import { EditUserByAdminModal } from './EditUserByAdminModal';
 import { subDays, subMonths, subHours } from 'date-fns';
 import type { AppUser } from '@/types/types';
 import { useToast } from '@/hooks/use-toast';
-import { errorEmitter } from '@/firebase/error-emitter';
-import { FirestorePermissionError } from '@/firebase/errors';
 import { cn } from '@/lib/utils';
-import { logEvent } from '@/lib/audit';
 
 export default function UserManagement() {
   const { user: currentUser, loading: userLoading } = useUser(); 
@@ -28,6 +23,8 @@ export default function UserManagement() {
   const [presenceData, setPresenceData] = useState<Record<string, any>>({});
   const [loading, setLoading] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [serverConfigError, setServerConfigError] = useState<string | null>(null);
+  const pausedRef = useRef(false);
   
   const [searchTerm, setSearchTerm] = useState('');
   const [presenceFilter, setPresenceFilter] = useState<'all' | 'online' | 'offline'>('all');
@@ -41,33 +38,68 @@ export default function UserManagement() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [userToEdit, setUserToEdit] = useState<AppUser | null>(null);
 
-  useEffect(() => {
-    if (currentUser?.congregationId) {
-      setLoading(true);
-      const usersRef = collection(db, 'users');
-      const q = query(usersRef, where("congregationId", "==", currentUser.congregationId));
-      const unsubUsers = onSnapshot(q, (snapshot) => {
-        const usersData = snapshot.docs.map(docSnap => ({ uid: docSnap.id, ...docSnap.data() } as AppUser));
-        setUsers(usersData);
-        setLoading(false);
-      }, async (error) => {
-          if (error.code === 'permission-denied') {
-              const permissionError = new FirestorePermissionError({
-                  path: usersRef.path,
-                  operation: 'list',
-              });
-              errorEmitter.emit('permission-error', permissionError);
-          }
-      });
+  const loadDirectoryAndPresence = useCallback(async (force = false) => {
+    if (!currentUser?.congregationId || !auth.currentUser || auth.currentUser.isAnonymous) return;
+    if (pausedRef.current && !force) return;
+    try {
+      const dirRes = await authedFetch('/api/users/directory');
 
-      const statusRef = ref(rtdb, 'status');
-      const unsubPresence = onValue(statusRef, (snapshot) => {
-        setPresenceData(snapshot.val() || {});
-      });
+      if (dirRes.ok) {
+        pausedRef.current = false;
+        setServerConfigError(null);
+        const dirData = await dirRes.json();
+        const mapped = (Array.isArray(dirData.users) ? dirData.users : []).map((u: any) => ({
+          ...u,
+          lastSeen: u.lastSeenMs ? { toDate: () => new Date(u.lastSeenMs) } : undefined,
+        })) as AppUser[];
+        setUsers(mapped);
 
-      return () => { unsubUsers(); unsubPresence(); };
+        const presRes = await authedFetch('/api/presence');
+        if (presRes.ok) {
+          const presData = await presRes.json();
+          setPresenceData(presData?.presence || {});
+        }
+      } else {
+        const errData = await dirRes.json().catch(() => ({}));
+        const isConfigError =
+          dirRes.status === 503 &&
+          typeof errData?.code === 'string' &&
+          errData.code.startsWith('FIREBASE_ADMIN_');
+        if (isConfigError) {
+          pausedRef.current = true;
+          setServerConfigError(
+            errData?.error ||
+              'Servidor sem credencial do Firebase Admin: configure GOOGLE_APPLICATION_CREDENTIALS_JSON.'
+          );
+        } else {
+          toast({
+            title: 'Erro ao carregar usuários',
+            description: errData?.error || 'Você não tem permissão para ver esta lista.',
+            variant: 'destructive',
+          });
+        }
+      }
+    } catch {
+      if (!pausedRef.current) {
+        toast({
+          title: 'Erro de conexão',
+          description: 'Não foi possível carregar a lista de usuários.',
+          variant: 'destructive',
+        });
+      }
+    } finally {
+      setLoading(false);
     }
-  }, [currentUser]);
+  }, [currentUser?.congregationId, toast]);
+
+  useEffect(() => {
+    if (!currentUser?.congregationId) return;
+    pausedRef.current = false;
+    setLoading(true);
+    loadDirectoryAndPresence(true);
+    const interval = setInterval(() => loadDirectoryAndPresence(false), 30000);
+    return () => clearInterval(interval);
+  }, [currentUser?.congregationId, loadDirectoryAndPresence]);
 
   const usersWithPresence = useMemo(() => {
     const now = new Date();
@@ -151,115 +183,110 @@ export default function UserManagement() {
     return counts;
   }, [usersWithPresence]);
 
-  const handleUserUpdate = async (userId: string, dataToUpdate: Partial<AppUser>) => {
-    if (!currentUser || (currentUser.role !== 'Administrador' && currentUser.role !== 'Dirigente')) return;
-    const userRef = doc(db, 'users', userId);
-    const targetUser = users.find(u => u.uid === userId);
-    
-    if (currentUser.role === 'Dirigente' && dataToUpdate.status && dataToUpdate.status !== 'ativo') {
-        toast({ title: "Permissão Negada", description: "Você só pode aprovar usuários pendentes.", variant: "destructive" });
+  const handleApproveUser = async (userId: string, initialRole: AppUser['role']) => {
+    if (!currentUser || currentUser.role !== 'Administrador') return;
+    try {
+      const res = await authedFetch('/api/users/manage', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', userId, role: initialRole }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({ title: 'Não foi possível aprovar', description: data?.error || 'Tente novamente.', variant: 'destructive' });
         return;
+      }
+      toast({ title: 'Usuário aprovado', description: `Acesso liberado com papel ${initialRole}.` });
+      await loadDirectoryAndPresence();
+    } catch {
+      toast({ title: 'Erro de conexão', description: 'Não foi possível aprovar o usuário agora.', variant: 'destructive' });
+    }
+  };
+
+  const handleRejectUser = async (userId: string) => {
+    if (!currentUser || currentUser.role !== 'Administrador') return;
+    try {
+      const res = await authedFetch('/api/users/manage', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', userId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({ title: 'Não foi possível recusar', description: data?.error || 'Tente novamente.', variant: 'destructive' });
+        return;
+      }
+      toast({ title: 'Solicitação recusada', description: 'O usuário não terá acesso aos territórios.' });
+      await loadDirectoryAndPresence();
+    } catch {
+      toast({ title: 'Erro de conexão', description: 'Não foi possível recusar a solicitação.', variant: 'destructive' });
+    }
+  };
+
+  const handleUserUpdate = async (userId: string, dataToUpdate: Partial<AppUser>) => {
+    if (!currentUser || currentUser.role !== 'Administrador') {
+      toast({ title: 'Permissão negada', description: 'Somente Administradores podem alterar usuários.', variant: 'destructive' });
+      return;
     }
 
-    const changes: string[] = [];
-    if (dataToUpdate.name && dataToUpdate.name !== targetUser?.name) 
-        changes.push(`Nome: ${targetUser?.name || 'Vazio'} -> ${dataToUpdate.name}`);
-    if (dataToUpdate.role && dataToUpdate.role !== targetUser?.role) 
-        changes.push(`Perfil: ${targetUser?.role} -> ${dataToUpdate.role}`);
-    if (dataToUpdate.status && dataToUpdate.status !== targetUser?.status) 
-        changes.push(`Status: ${targetUser?.status} -> ${dataToUpdate.status}`);
-    if (dataToUpdate.whatsapp && dataToUpdate.whatsapp !== targetUser?.whatsapp) 
-        changes.push(`WhatsApp: ${targetUser?.whatsapp || 'Vazio'} -> ${dataToUpdate.whatsapp}`);
-    if (dataToUpdate.email && dataToUpdate.email !== targetUser?.email) 
-        changes.push(`Email: ${targetUser?.email} -> ${dataToUpdate.email}`);
-
-    const changesText = changes.length > 0 ? ` [${changes.join(' | ')}]` : '';
-
-    updateDoc(userRef, dataToUpdate as any).then(() => {
-        if (currentUser.congregationId) {
-            const targetName = targetUser?.name || userId;
-            const isApproval = dataToUpdate.status === 'ativo' && targetUser?.status === 'pendente';
-            const actionType = isApproval ? 'USER_APPROVED' : 'USER_EDITED';
-            const detailText = isApproval 
-                ? `Aprovou o acesso do usuário ${targetName}.` 
-                : `Alterou os dados do usuário ${targetName}.${changesText}`;
-            
-            logEvent(
-                currentUser.congregationId,
-                currentUser.uid,
-                currentUser.name,
-                actionType,
-                detailText,
-                { editedUserId: userId }
-            );
-        }
-        toast({ title: "Sucesso", description: "Usuário atualizado com sucesso." });
-    }).catch(async (error) => {
-        toast({ 
-            title: "Permissão Negada no Banco de Dados", 
-            description: "O Firestore recusou a alteração. Verifique se as Regras de Segurança no console do Firebase permitem que seu perfil altere este usuário.", 
-            variant: "destructive" 
+    try {
+      const res = await authedFetch('/api/users/manage', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update', userId, data: dataToUpdate }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          title: 'Alteração bloqueada',
+          description: data?.error || 'Não foi possível atualizar o usuário.',
+          variant: 'destructive',
         });
-        if (error.code === 'permission-denied') {
-            const permissionError = new FirestorePermissionError({
-                path: userRef.path,
-                operation: 'update',
-                requestResourceData: dataToUpdate,
-            });
-            errorEmitter.emit('permission-error', permissionError);
-        }
-    });
+        return;
+      }
+      toast({ title: 'Sucesso', description: 'Usuário atualizado com sucesso.' });
+      await loadDirectoryAndPresence();
+    } catch {
+      toast({ title: 'Erro de conexão', description: 'Não foi possível atualizar o usuário.', variant: 'destructive' });
+    }
   };
 
   const confirmDeleteUser = async () => {
     if (!userToDelete || currentUser?.role !== 'Administrador' || !auth.currentUser) return;
-    
+
     const userId = userToDelete.uid;
     const userName = userToDelete.name;
-    
+
     setIsConfirmModalOpen(false);
     setIsDeleting(true);
-    
+
     try {
-      toast({ title: "Excluindo Usuário", description: `Removendo ${userName} do sistema...` });
-      
-      const deleteUserAccount = httpsCallable(functions, 'deleteUserAccountV2');
-      const result = await deleteUserAccount({ userIdToDelete: userId });
-      const data = result.data as any;
-
-      if (data.success) {
-        if (userToDelete.email) {
-          const emailClean = userToDelete.email.toLowerCase().trim();
-          try {
-            await deleteDoc(doc(db, 'loginAttempts', emailClean));
-          } catch (err) {
-            console.warn("Não foi possível excluir o documento de loginAttempts do usuário excluído:", err);
-          }
-        }
-
-        logEvent(
-            currentUser!.congregationId!,
-            currentUser!.uid,
-            currentUser!.name,
-            'USER_DELETED',
-            `Excluiu permanentemente o usuário ${userName}.`,
-            { deletedUserId: userId }
-        );
-        toast({ 
-            title: "Usuário Removido", 
-            description: "A conta e os dados foram excluídos permanentemente." 
+      toast({ title: 'Excluindo Usuário', description: `Removendo ${userName} do sistema...` });
+      const res = await authedFetch('/api/users/manage', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete', userId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({
+          variant: 'destructive',
+          title: 'Erro ao Excluir',
+          description: data?.error || 'Não foi possível completar a exclusão agora.',
         });
+        return;
       }
-    } catch (e: any) {
-      console.error("Erro na exclusão:", e);
+
       toast({
-        variant: "destructive",
-        title: "Erro ao Excluir",
-        description: "Não foi possível completar a exclusão agora.",
+        title: 'Usuário Removido',
+        description: 'A conta e os dados foram excluídos permanentemente.',
+      });
+      await loadDirectoryAndPresence();
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: 'Erro ao Excluir',
+        description: 'Não foi possível completar a exclusão agora.',
       });
     } finally {
-        setIsDeleting(false);
-        setUserToDelete(null);
+      setIsDeleting(false);
+      setUserToDelete(null);
     }
   };
 
@@ -343,6 +370,29 @@ export default function UserManagement() {
           <p className="text-muted-foreground">Monitore e gerencie os membros da congregação.</p>
         </div>
       </div>
+
+      {serverConfigError && (
+        <div className="mx-4 md:mx-0 p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs sm:text-sm">
+              <p className="font-semibold text-foreground">Configuração de servidor pendente</p>
+              <p className="text-muted-foreground">{serverConfigError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              pausedRef.current = false;
+              setLoading(true);
+              loadDirectoryAndPresence(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/40 text-xs font-medium hover:bg-amber-500/10 shrink-0"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Tentar novamente
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6 px-4 md:px-0">
         <div className="bg-card p-6 rounded-lg shadow-md flex items-center gap-4 border border-border/40">
@@ -452,7 +502,9 @@ export default function UserManagement() {
                     lastSeen: u.effectiveLastSeen ? { toDate: () => u.effectiveLastSeen } : u.lastSeen
                 }} 
                 currentUser={currentUser!} 
-                onUpdate={handleUserUpdate} 
+                onUpdate={handleUserUpdate}
+                onApprove={handleApproveUser}
+                onReject={handleRejectUser}
                 onEdit={(user) => { setUserToEdit(user); setIsEditModalOpen(true); }} 
                 onDelete={(uid, name) => { setUserToDelete({uid, name, email: u.email}); setIsConfirmModalOpen(true); }} 
               />

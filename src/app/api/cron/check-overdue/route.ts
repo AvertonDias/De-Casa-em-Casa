@@ -1,30 +1,29 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { format } from 'date-fns';
 import { initializeAdmin } from '@/lib/firebaseAdmin';
 import { isTerritoryOverdue } from '@/lib/utils';
-import { format } from 'date-fns';
+import { sendFcmToUser } from '@/lib/pushServer';
 
 export const dynamic = 'force-dynamic';
 
-// Confere um segredo compartilhado antes de rodar a varredura completa do
-// banco. Sem isso, qualquer pessoa na internet podia chamar essa rota
-// repetidamente e forçar uma varredura pesada em todas as congregações
-// (custo de leitura no Firestore + risco de abuso).
-//
-// Configure a env var CRON_SECRET no ambiente de produção (Vercel: Project
-// Settings > Environment Variables) e, se estiver usando Vercel Cron,
-// adicione o mesmo valor como "Authorization: Bearer <CRON_SECRET>" na
-// configuração do cron job (a Vercel já envia esse header automaticamente
-// para crons definidos em vercel.json quando CRON_SECRET está configurado).
+// Exige CRON_SECRET no header Authorization: Bearer <CRON_SECRET> (fail closed).
+// Configure CRON_SECRET nas variáveis de ambiente da Vercel; a Vercel envia o header
+// automaticamente para os jobs configurados em vercel.json.
 function isAuthorizedCronRequest(req: NextRequest): boolean {
   const expected = process.env.CRON_SECRET;
   if (!expected) {
-    // Sem CRON_SECRET configurado, recusamos por padrão (fail closed) em
-    // vez de deixar a rota aberta silenciosamente.
     console.error('[Cron Overdue] CRON_SECRET não configurado no ambiente.');
     return false;
   }
+
   const authHeader = req.headers.get('authorization') || '';
-  return authHeader === `Bearer ${expected}`;
+  const provided = `Bearer ${expected}`;
+
+  const a = Buffer.from(authHeader);
+  const b = Buffer.from(provided);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export async function GET(req: NextRequest) {
@@ -43,13 +42,22 @@ export async function POST(req: NextRequest) {
 
 async function handleCheckOverdue() {
   try {
-    const { admin, error: initError } = await initializeAdmin();
+    const { admin, error: initError, code: adminCode, userMessage, missingVars } = await initializeAdmin();
     if (!admin) {
-      return NextResponse.json({
-        success: false,
-        error: 'Firebase Admin não inicializado',
-        details: initError?.message
-      }, { status: 500 });
+      const msg =
+        userMessage ||
+        initError?.message ||
+        'Servidor sem credencial do Firebase Admin: configure GOOGLE_APPLICATION_CREDENTIALS_JSON.';
+      return NextResponse.json(
+        {
+          success: false,
+          code: adminCode || 'FIREBASE_ADMIN_NOT_CONFIGURED',
+          missingVars: missingVars || ['GOOGLE_APPLICATION_CREDENTIALS_JSON'],
+          error: msg,
+          reason: msg,
+        },
+        { status: 503 }
+      );
     }
 
     const db = admin.firestore();
@@ -58,7 +66,12 @@ async function handleCheckOverdue() {
     const congregationsSnap = await db.collection('congregations').get();
     let checkedCount = 0;
     let overdueCount = 0;
+    let skippedAlreadyNotified = 0;
     let pushSentCount = 0;
+    let deliveredDevicesTotal = 0;
+    let failedCount = 0;
+    let noTokensCount = 0;
+    let removedInvalidTokensCount = 0;
 
     for (const congDoc of congregationsSnap.docs) {
       const congId = congDoc.id;
@@ -88,104 +101,82 @@ async function handleCheckOverdue() {
         }
 
         if (!dueDateObj || isNaN(dueDateObj.getTime())) continue;
-
-        const isOverdue = isTerritoryOverdue(dueDateObj);
-        if (!isOverdue) continue;
+        if (!isTerritoryOverdue(dueDateObj)) continue;
 
         overdueCount++;
 
-        const notifId = `overdue_${territoryId}`;
+        // Dedupe por ciclo de designação (território + data de devolução)
+        const cycleKey = format(dueDateObj, 'yyyy-MM-dd');
+        const notifId = `overdue_${territoryId}_${cycleKey}`;
         const notifRef = db.doc(`users/${assignedUserId}/notifications/${notifId}`);
         const notifSnap = await notifRef.get();
 
-        if (notifSnap.exists()) {
-          // Já foi notificado
+        // Só pula se já houve entrega push confirmada para este ciclo
+        if (notifSnap.exists && notifSnap.data()?.pushDelivered === true) {
+          skippedAlreadyNotified++;
+          continue;
+        }
+
+        const userDoc = await db.doc(`users/${assignedUserId}`).get();
+        if (!userDoc.exists) {
+          failedCount++;
           continue;
         }
 
         const dateFormatted = format(dueDateObj, 'dd/MM/yyyy');
-        const notifTitle = "Território Atrasado! ⏰";
+        const notifTitle = 'Território Atrasado! ⏰';
         const notifBody = `O prazo de devolução do território "${t.number} - ${t.name}" venceu em ${dateFormatted}. Por favor, faça a devolução.`;
-        const notifLink = `/dashboard/meus-territorios`;
+        const notifLink = '/dashboard/meus-territorios';
 
-        // 1. Salvar no Firestore
-        await notifRef.set({
+        // 1. Tenta enviar o push primeiro; só marca como avisado se ao menos 1 envio for aceito pelo FCM
+        const pushResult = await sendFcmToUser(db, admin, messaging, {
+          userId: assignedUserId,
+          userData: userDoc.data(),
           title: notifTitle,
           body: notifBody,
           link: notifLink,
           type: 'territory_overdue',
-          isRead: false,
-          createdAt: admin.firestore.FieldValue.serverTimestamp()
+          notifId,
+          tag: notifId,
+          androidColor: '#d97706',
         });
 
-        // 2. Buscar tokens FCM do usuário
-        const userDoc = await db.doc(`users/${assignedUserId}`).get();
-        if (!userDoc.exists) continue;
+        removedInvalidTokensCount += pushResult.removedInvalidCount;
 
-        const userData = userDoc.data();
-        const tokensSet = new Set<string>();
-
-        if (userData?.fcmToken && typeof userData.fcmToken === 'string') {
-          tokensSet.add(userData.fcmToken);
-        }
-        if (Array.isArray(userData?.fcmTokens)) {
-          userData.fcmTokens.forEach((tk: string) => {
-            if (tk && typeof tk === 'string' && tk.trim().length > 0) {
-              tokensSet.add(tk.trim());
-            }
-          });
+        if (pushResult.totalTokens === 0) {
+          noTokensCount++;
+          continue;
         }
 
-        const tokens = Array.from(tokensSet);
-        if (tokens.length === 0) continue;
+        if (pushResult.deliveredCount <= 0) {
+          failedCount++;
+          // Não marca pushDelivered=true para permitir nova tentativa no próximo cron
+          continue;
+        }
 
-        // 3. Disparar notificações push
-        const pushPromises = tokens.map((token) => {
-          const payload = {
-            token: token,
-            notification: {
-              title: notifTitle,
-              body: notifBody,
-            },
-            data: {
-              title: notifTitle,
-              body: notifBody,
-              link: notifLink,
-              click_action: notifLink,
-              icon: '/images/Logo_v3.png'
-            },
-            webpush: {
-              headers: { Urgency: 'high' },
-              notification: {
-                title: notifTitle,
-                body: notifBody,
-                icon: '/images/Logo_v3.png',
-                badge: '/images/De casa em casa pb.png',
-                tag: notifId,
-                renotify: true,
-                requireInteraction: true
-              },
-              fcmOptions: { link: notifLink }
-            },
-            android: {
-              priority: 'high' as const,
-              notification: {
-                title: notifTitle,
-                body: notifBody,
-                icon: 'ic_launcher',
-                color: '#d97706',
-                clickAction: notifLink
-              }
-            }
-          };
+        // 2. Push aceito por pelo menos 1 dispositivo -> grava/marca o aviso deste ciclo sem duplicar
+        const now = admin.firestore.FieldValue.serverTimestamp();
+        const existingData = notifSnap.exists ? notifSnap.data() : null;
 
-          return messaging.send(payload).catch((err: any) => {
-            console.warn(`[Cron Overdue] Falha ao enviar para token ${token}:`, err?.message);
-          });
-        });
+        await notifRef.set(
+          {
+            title: notifTitle,
+            body: notifBody,
+            link: notifLink,
+            type: 'territory_overdue',
+            territoryId,
+            cycleKey,
+            isRead: existingData?.isRead ?? false,
+            createdAt: existingData?.createdAt ?? now,
+            pushDelivered: true,
+            pushDeliveredCount: pushResult.deliveredCount,
+            pushSentAt: now,
+          },
+          { merge: true }
+        );
 
-        await Promise.allSettled(pushPromises);
         pushSentCount++;
+        deliveredDevicesTotal += pushResult.deliveredCount;
       }
     }
 
@@ -194,11 +185,18 @@ async function handleCheckOverdue() {
       timestamp: new Date().toISOString(),
       checkedCount,
       overdueCount,
-      pushSentCount
+      skippedAlreadyNotified,
+      pushSentCount,
+      deliveredDevicesTotal,
+      noTokensCount,
+      failedCount,
+      removedInvalidTokensCount,
     });
-
   } catch (error: any) {
-    console.error('[Cron Overdue] Erro ao verificar territórios atrasados:', error);
-    return NextResponse.json({ success: false, error: error?.message || 'Erro interno' }, { status: 500 });
+    console.error('[Cron Overdue] Erro ao verificar territórios atrasados:', error?.message || error);
+    return NextResponse.json(
+      { success: false, error: 'Erro interno ao verificar territórios atrasados.' },
+      { status: 500 }
+    );
   }
 }

@@ -50,10 +50,12 @@ export function NotificationPushBanner() {
     permission, 
     isSupported, 
     loadingPermission, 
+    sendingTest,
     requestPermission, 
     disableNotifications,
     syncWebFcmToken,
-    sendTestNotification 
+    sendTestNotification,
+    sendLocalTestNotification,
   } = useWebNotifications();
 
   const [showInstructions, setShowInstructions] = useState(false);
@@ -98,9 +100,8 @@ export function NotificationPushBanner() {
       (navigator as any).standalone === true
     );
 
-    const hasFcmToken = !!user?.fcmToken;
-    const fcmTokenValue = user?.fcmToken || '';
-    const fcmTokensCount = Array.isArray(user?.fcmTokens) ? user.fcmTokens.length : (hasFcmToken ? 1 : 0);
+    const hasFcmToken = Boolean(user?.fcmToken) || (Array.isArray(user?.fcmTokens) && user.fcmTokens.length > 0);
+    const fcmTokensCount = Array.isArray(user?.fcmTokens) ? user.fcmTokens.length : (user?.fcmToken ? 1 : 0);
 
     let lastSync = 'Nunca';
     if (user?.pushSubscriptionUpdated) {
@@ -112,7 +113,7 @@ export function NotificationPushBanner() {
       }
     }
 
-    const vapidConfigured = !!(process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY || true);
+    const vapidConfigured = Boolean(process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim());
     const userAgent = typeof window !== 'undefined' ? navigator.userAgent : 'Desconhecido';
 
     const result: DiagnosticResult = {
@@ -124,7 +125,7 @@ export function NotificationPushBanner() {
       pushSupported,
       isPwa,
       hasFcmToken,
-      fcmTokenValue,
+      fcmTokenValue: '',
       fcmTokensCount,
       lastSync,
       vapidConfigured,
@@ -147,7 +148,7 @@ export function NotificationPushBanner() {
   }
 
   const isSystemActive = permission === 'granted' && user?.pushNotificationsEnabled !== false;
-  const hasToken = !!user?.fcmToken;
+  const hasToken = Boolean(user?.fcmToken) || (Array.isArray(user?.fcmTokens) && user.fcmTokens.length > 0);
 
   const handleSyncToken = async () => {
     if (!user?.uid) return;
@@ -172,17 +173,16 @@ E-mail: ${user?.email || 'N/A'}
     Estado: ${diagnosticData.swState}
 [3] Suporte Push API: ${diagnosticData.pushSupported ? 'SIM' : 'NÃO'}
 [4] Modo PWA Standalone: ${diagnosticData.isPwa ? 'SIM (Instalado)' : 'NÃO (Navegador)'}
-[5] Token FCM no Firestore: ${diagnosticData.hasFcmToken ? 'SIM (' + diagnosticData.fcmTokensCount + ' tokens)' : 'NÃO'}
-    Token Mascarado: ${diagnosticData.fcmTokenValue ? diagnosticData.fcmTokenValue.substring(0, 15) + '...' + diagnosticData.fcmTokenValue.substring(diagnosticData.fcmTokenValue.length - 8) : 'Nenhum'}
+[5] Token FCM (legado no perfil): ${diagnosticData.hasFcmToken ? 'SIM (' + diagnosticData.fcmTokensCount + ' dispositivo(s))' : 'NÃO'}
     Última Sincronização: ${diagnosticData.lastSync}
-[6] VAPID Key: ${diagnosticData.vapidConfigured ? 'Configurada' : 'Ausente'}
+[6] Chave VAPID (NEXT_PUBLIC_FIREBASE_VAPID_KEY): ${diagnosticData.vapidConfigured ? 'Configurada' : 'AUSENTE — configure no ambiente'}
 [7] User Agent: ${diagnosticData.userAgent}
 =======================================`;
 
     navigator.clipboard.writeText(report);
     setCopiedReport(true);
     toast({
-      title: "Relatório Copiado! 📋",
+      title: "Relatório Copiado!",
       description: "O diagnóstico do sistema foi copiado para sua área de transferência.",
     });
     setTimeout(() => setCopiedReport(false), 3000);
@@ -257,12 +257,27 @@ E-mail: ${user?.email || 'N/A'}
                 </Button>
               )}
               <Button 
-                onClick={sendTestNotification} 
+                onClick={() => void sendTestNotification()}
+                disabled={sendingTest}
                 variant="outline" 
                 size="sm"
                 className="flex-1 sm:flex-initial gap-2 border-emerald-500/30 hover:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               >
-                <Send className="w-3.5 h-3.5" /> Enviar Teste
+                {sendingTest ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                {sendingTest ? 'Enviando...' : 'Enviar Teste'}
+              </Button>
+              <Button
+                onClick={sendLocalTestNotification}
+                variant="ghost"
+                size="sm"
+                className="flex-1 sm:flex-initial gap-2 text-xs text-muted-foreground"
+                title="Exibe apenas um alerta local neste aparelho, sem enviar pelo servidor FCM"
+              >
+                Teste local
               </Button>
               <Button 
                 onClick={disableNotifications} 
@@ -446,7 +461,7 @@ E-mail: ${user?.email || 'N/A'}
                   )}
                 </div>
                 <div className="space-y-1 text-muted-foreground">
-                  <p className="truncate"><strong className="text-foreground">Token:</strong> {diagnosticData.hasFcmToken ? <code className="bg-muted px-1 py-0.5 rounded text-[10px] font-mono">{diagnosticData.fcmTokenValue.substring(0, 10)}...</code> : 'Nenhum'}</p>
+                  <p className="truncate"><strong className="text-foreground">Token:</strong> {diagnosticData.hasFcmToken ? 'Registrado (oculto por segurança)' : 'Nenhum'}</p>
                   <p><strong className="text-foreground">Dispositivos:</strong> {diagnosticData.fcmTokensCount}</p>
                   <p><strong className="text-foreground">Última Sync:</strong> {diagnosticData.lastSync}</p>
                 </div>
@@ -458,12 +473,23 @@ E-mail: ${user?.email || 'N/A'}
                   <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
                     <Smartphone className="w-3.5 h-3.5 text-primary" /> Servidor / Vercel
                   </span>
-                  <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
-                    <CheckCircle2 className="w-3 h-3" /> Pronto
-                  </Badge>
+                  {diagnosticData.vapidConfigured ? (
+                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                      <CheckCircle2 className="w-3 h-3" /> VAPID OK
+                    </Badge>
+                  ) : (
+                    <Badge variant="destructive" className="gap-1 text-[10px]">
+                      <XCircle className="w-3 h-3" /> VAPID Ausente
+                    </Badge>
+                  )}
                 </div>
                 <div className="space-y-1 text-muted-foreground">
-                  <p><strong className="text-foreground">Chave VAPID:</strong> {diagnosticData.vapidConfigured ? 'Ativa' : 'Ausente'}</p>
+                  <p>
+                    <strong className="text-foreground">Chave VAPID:</strong>{' '}
+                    {diagnosticData.vapidConfigured
+                      ? 'Configurada'
+                      : 'Ausente (defina NEXT_PUBLIC_FIREBASE_VAPID_KEY)'}
+                  </p>
                   <p><strong className="text-foreground">Servidor Push:</strong> API / Vercel Cron</p>
                   <Button 
                     onClick={handleSyncToken} 

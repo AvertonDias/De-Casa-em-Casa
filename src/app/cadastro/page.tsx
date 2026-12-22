@@ -3,9 +3,9 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
-import { auth, db, functions } from '@/lib/firebase';
-import { doc, setDoc, getDoc, deleteDoc, collection, query, where, getDocs, serverTimestamp } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
+import { auth, db } from '@/lib/firebase';
+import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { lookupCongregationByNumber } from '@/lib/apiClient';
 import { useUser } from '@/contexts/UserContext';
 import Link from 'next/link';
 import { Eye, EyeOff, Loader, CheckCircle2, ArrowLeft, Building2 } from 'lucide-react';
@@ -109,23 +109,9 @@ export default function SignUpPage() {
     setLoading(true);
 
     try {
-      // 1. Buscar a congregação pelo número informado
-      let congregationId = '';
-      try {
-        const getCongId = httpsCallable(functions, 'getCongregationIdByNumberV2');
-        const res = await getCongId({ congregationNumber: cleanCongNumber });
-        congregationId = (res.data as any)?.congregationId;
-      } catch (errFunc) {
-        console.warn("getCongregationIdByNumberV2 falhou, tentando consulta direta ao Firestore:", errFunc);
-      }
-
-      if (!congregationId) {
-        const congQuery = query(collection(db, "congregations"), where("number", "==", cleanCongNumber));
-        const congSnap = await getDocs(congQuery);
-        if (!congSnap.empty) {
-          congregationId = congSnap.docs[0].id;
-        }
-      }
+      // 1. Buscar a congregação pelo número informado (via API segura)
+      const lookup = await lookupCongregationByNumber(cleanCongNumber);
+      const congregationId = lookup.exists ? (lookup.congregationId || '') : '';
 
       if (!congregationId) {
         setError("Congregação não encontrada com o número informado. Verifique com seu dirigente.");
@@ -145,11 +131,11 @@ export default function SignUpPage() {
         throw new Error("Sessão expirada. Por favor, autentique-se novamente.");
       }
 
-      // 3. Salvar documento na coleção 'users' vinculado à congregação
+      // 3. Salvar solicitação de acesso travada (sempre Publicador / pendente)
       await setDoc(doc(db, "users", firebaseUser.uid), {
         uid: firebaseUser.uid,
         name: targetName || firebaseUser.displayName || 'Publicador',
-        email: targetEmail || firebaseUser.email,
+        email: (firebaseUser.email || targetEmail).toLowerCase().trim(),
         whatsapp: cleanWhatsapp,
         congregationId: congregationId,
         role: "Publicador",
@@ -157,15 +143,10 @@ export default function SignUpPage() {
         acceptedLGPD: acceptedLgpd || isGoogle,
         acceptedLGPDAt: (acceptedLgpd || isGoogle) ? serverTimestamp() : null,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
         lastSeen: serverTimestamp()
-      }, { merge: true });
+      });
 
-      // Limpar registros anteriores de tentativas de login incorretas
-      try {
-        await deleteDoc(doc(db, 'loginAttempts', targetEmail));
-      } catch (e) {
-        console.warn("Não foi possível apagar bloqueios anteriores de loginAttempts:", e);
-      }
       if (typeof window !== 'undefined') {
         localStorage.removeItem(`login_attempts_${targetEmail}`);
       }
@@ -245,23 +226,9 @@ export default function SignUpPage() {
         return;
       }
 
-      // Validar congregação
-      let congregationId = '';
-      try {
-        const getCongId = httpsCallable(functions, 'getCongregationIdByNumberV2');
-        const res = await getCongId({ congregationNumber: cleanCongNumber });
-        congregationId = (res.data as any)?.congregationId;
-      } catch (errFunc) {
-        console.warn("getCongregationIdByNumberV2 falhou:", errFunc);
-      }
-
-      if (!congregationId) {
-        const congQuery = query(collection(db, "congregations"), where("number", "==", cleanCongNumber));
-        const congSnap = await getDocs(congQuery);
-        if (!congSnap.empty) {
-          congregationId = congSnap.docs[0].id;
-        }
-      }
+      // Validar congregação via API segura
+      const lookup = await lookupCongregationByNumber(cleanCongNumber);
+      const congregationId = lookup.exists ? (lookup.congregationId || '') : '';
 
       if (!congregationId) {
         setError("Congregação não encontrada com o número informado. Verifique com seu dirigente.");
@@ -270,12 +237,12 @@ export default function SignUpPage() {
         return;
       }
 
-      // Salvar ou atualizar perfil no Firestore
+      // Salvar solicitação travada (sempre Publicador / pendente)
       const userDocRef = doc(db, "users", firebaseUser.uid);
       await setDoc(userDocRef, {
         uid: firebaseUser.uid,
         name: name.trim() || firebaseUser.displayName || 'Publicador',
-        email: firebaseUser.email,
+        email: (firebaseUser.email || '').toLowerCase().trim(),
         whatsapp: cleanWhatsapp,
         congregationId: congregationId,
         role: "Publicador",
@@ -283,8 +250,9 @@ export default function SignUpPage() {
         acceptedLGPD: acceptedLgpd || isGoogle,
         acceptedLGPDAt: (acceptedLgpd || isGoogle) ? serverTimestamp() : null,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
         lastSeen: serverTimestamp()
-      }, { merge: true });
+      });
 
       toast({
         title: "Solicitação de acesso enviada!",

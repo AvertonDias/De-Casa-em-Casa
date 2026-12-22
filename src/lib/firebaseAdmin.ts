@@ -1,156 +1,349 @@
-"use server";
-
 // src/lib/firebaseAdmin.ts
-import * as adminNamespace from "firebase-admin";
+// Usa imports modulares do firebase-admin v14+ (ESM), compatíveis com Next.js,
+// Cloud Run/AI Studio e Vercel — sem depender de namespace `admin.credential`.
+import {
+  initializeApp,
+  getApp,
+  getApps,
+  cert,
+  applicationDefault,
+  type App,
+} from "firebase-admin/app";
+import { getAuth, type Auth } from "firebase-admin/auth";
+import {
+  getFirestore,
+  FieldValue,
+  Timestamp,
+  type Firestore,
+} from "firebase-admin/firestore";
+import { getDatabase, type Database } from "firebase-admin/database";
+import { getMessaging, type Messaging } from "firebase-admin/messaging";
+import { getStorage, type Storage } from "firebase-admin/storage";
 
-function resolveAdmin() {
-  const namespaceObj: any = adminNamespace;
-  const defaultObj: any = namespaceObj?.default;
+export type FirebaseAdminErrorCode =
+  | "FIREBASE_ADMIN_NOT_CONFIGURED"
+  | "FIREBASE_ADMIN_INVALID_CREDENTIALS"
+  | "FIREBASE_ADMIN_INIT_FAILED";
 
-  // Diagnóstico completo para depuração em produção
-  console.log("[Firebase Admin Interop] Namespace keys:", namespaceObj ? Object.keys(namespaceObj) : "null");
-  console.log("[Firebase Admin Interop] Default keys:", defaultObj ? Object.keys(defaultObj) : "null");
+type FirestoreFactory = ((...args: [App?]) => Firestore) & {
+  FieldValue: typeof FieldValue;
+  Timestamp: typeof Timestamp;
+};
 
-  // Se o defaultObj contiver as funções principais do Firebase Admin, ele é o objeto correto (comum em ESM/Webpack)
-  if (defaultObj && (defaultObj.credential || defaultObj.initializeApp)) {
-    console.log("[Firebase Admin Interop] Resolvido usando .default");
-    return defaultObj;
-  }
-
-  // Se o namespaceObj contiver as funções principais, usamos ele diretamente
-  if (namespaceObj && (namespaceObj.credential || namespaceObj.initializeApp)) {
-    console.log("[Firebase Admin Interop] Resolvido usando namespaceObj direto");
-    return namespaceObj;
-  }
-
-  // Fallback seguro
-  console.log("[Firebase Admin Interop] Usando fallback .default || namespaceObj");
-  return defaultObj || namespaceObj;
+export interface FirebaseAdminCompat {
+  apps: App[];
+  app: App;
+  auth: () => Auth;
+  firestore: FirestoreFactory;
+  database: () => Database;
+  messaging: () => Messaging;
+  storage: () => Storage;
 }
 
-const admin: any = resolveAdmin();
+export interface FirebaseAdminInitResult {
+  admin: FirebaseAdminCompat | null;
+  error: Error | null;
+  code: FirebaseAdminErrorCode | null;
+  userMessage: string | null;
+  missingVars: string[];
+}
 
-/**
- * Inicializa o SDK Admin do Firebase.
- * Esta função é robusta e consegue tratar a variável de ambiente GOOGLE_APPLICATION_CREDENTIALS_JSON
- * tanto em formato string JSON pura quanto em Base64.
- */
-export async function initializeAdmin() {
-  if (!admin) {
-    console.error("Não foi possível carregar o módulo firebase-admin.");
-    return { admin: null, error: new Error("Módulo firebase-admin é nulo ou indefinido") };
+interface AdminCacheState {
+  envSignature: string;
+  result: FirebaseAdminInitResult | null;
+  loggedOnce: boolean;
+}
+
+const GLOBAL_CACHE_KEY = "__dcecFirebaseAdminState__";
+
+function getCacheState(): AdminCacheState {
+  const g = globalThis as Record<string, any>;
+  if (!g[GLOBAL_CACHE_KEY]) {
+    g[GLOBAL_CACHE_KEY] = {
+      envSignature: "",
+      result: null,
+      loggedOnce: false,
+    } satisfies AdminCacheState;
+  }
+  return g[GLOBAL_CACHE_KEY] as AdminCacheState;
+}
+
+function buildAdminCompat(app: App): FirebaseAdminCompat {
+  const firestoreFn = Object.assign(() => getFirestore(app), {
+    FieldValue,
+    Timestamp,
+  }) as FirestoreFactory;
+
+  return {
+    get apps() {
+      return getApps();
+    },
+    app,
+    auth: () => getAuth(app),
+    firestore: firestoreFn,
+    database: () => getDatabase(app),
+    messaging: () => getMessaging(app),
+    storage: () => getStorage(app),
+  };
+}
+
+function readCredentialEnv(): { name: string; value: string } | null {
+  const envCandidates = [
+    "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "FIREBASE_SERVICE_ACCOUNT_JSON",
+    "FIREBASE_SERVICE_ACCOUNT",
+  ];
+  for (const name of envCandidates) {
+    const val = process.env[name];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return { name, value: val.trim() };
+    }
+  }
+  return null;
+}
+
+function getEnvSignature(): string {
+  const cred = readCredentialEnv();
+  // Nunca armazena nem registra o valor do segredo — apenas presença, nome e tamanho.
+  const credSig = cred ? `${cred.name}:${cred.value.length}` : "none";
+  const dbSig = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL ? "db:1" : "db:0";
+  const adcSig = process.env.USE_FIREBASE_ADC === "true" ? "adc:1" : "adc:0";
+  const projSig = process.env.GOOGLE_CLOUD_PROJECT || process.env.GCLOUD_PROJECT || "";
+  return `${credSig}|${dbSig}|${adcSig}|${projSig ? "proj:1" : "proj:0"}`;
+}
+
+function parseTargetProjectId(): string | null {
+  if (process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID) {
+    return process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID.trim();
+  }
+  if (process.env.FIREBASE_CONFIG) {
+    try {
+      const cfg = JSON.parse(process.env.FIREBASE_CONFIG);
+      if (typeof cfg?.projectId === "string" && cfg.projectId.trim()) {
+        return cfg.projectId.trim();
+      }
+    } catch {
+      // ignora JSON inválido
+    }
+  }
+  return "appterritorios-e5bb5";
+}
+
+function canSafelyUseAdc(): boolean {
+  if (process.env.VERCEL) return false;
+  if (process.env.USE_FIREBASE_ADC === "true") return true;
+
+  // Só usa ADC automaticamente quando o projeto do ambiente coincide com o projeto Firebase do app
+  // (evita autenticar no projeto interno do contêiner da prévia do AI Studio).
+  const targetProject = parseTargetProjectId();
+  const envProject = (
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GCLOUD_PROJECT ||
+    ""
+  ).trim();
+
+  if (envProject && targetProject && envProject === targetProject) {
+    return true;
   }
 
-  const apps = admin.apps || (adminNamespace as any).apps || (adminNamespace as any).default?.apps || [];
-  if (apps.length > 0) {
-    return { admin, error: null };
+  if (process.env.FIREBASE_CONFIG) {
+    try {
+      const cfg = JSON.parse(process.env.FIREBASE_CONFIG);
+      if (cfg?.projectId && cfg.projectId === targetProject) {
+        return true;
+      }
+    } catch {
+      // ignora
+    }
+  }
+
+  return false;
+}
+
+function logOnce(
+  state: AdminCacheState,
+  level: "warn" | "error",
+  message: string
+) {
+  if (state.loggedOnce) return;
+  state.loggedOnce = true;
+  if (level === "warn") {
+    console.warn(message);
+  } else {
+    console.error(message);
+  }
+}
+
+/**
+ * Inicializa o SDK Admin do Firebase (uma única vez por processo/configuração).
+ * Suporta GOOGLE_APPLICATION_CREDENTIALS_JSON em JSON puro, Base64 ou caminho de arquivo .json.
+ */
+export async function initializeAdmin(): Promise<FirebaseAdminInitResult> {
+  const state = getCacheState();
+  const signature = getEnvSignature();
+
+  if (state.result && state.envSignature === signature) {
+    return state.result;
+  }
+
+  // Se o ambiente mudou (ex.: variável configurada), permite nova tentativa limpa.
+  if (state.envSignature !== signature) {
+    state.envSignature = signature;
+    state.result = null;
+    state.loggedOnce = false;
+  }
+
+  const existingApps = getApps();
+  if (existingApps.length > 0) {
+    const result: FirebaseAdminInitResult = {
+      admin: buildAdminCompat(getApp()),
+      error: null,
+      code: null,
+      userMessage: null,
+      missingVars: [],
+    };
+    state.result = result;
+    return result;
+  }
+
+  const databaseURL = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL || undefined;
+  const credEnv = readCredentialEnv();
+
+  if (!credEnv) {
+    if (!canSafelyUseAdc()) {
+      const userMessage =
+        "Servidor sem credencial do Firebase Admin: configure GOOGLE_APPLICATION_CREDENTIALS_JSON (nos segredos do AI Studio para a prévia ou nas variáveis de ambiente da Vercel para produção).";
+      const err = new Error(userMessage);
+      logOnce(
+        state,
+        "warn",
+        "[FirebaseAdmin] Credencial ausente (GOOGLE_APPLICATION_CREDENTIALS_JSON). APIs de servidor responderão 503 até ser configurada."
+      );
+      const result: FirebaseAdminInitResult = {
+        admin: null,
+        error: err,
+        code: "FIREBASE_ADMIN_NOT_CONFIGURED",
+        userMessage,
+        missingVars: ["GOOGLE_APPLICATION_CREDENTIALS_JSON"],
+      };
+      state.result = result;
+      return result;
+    }
+
+    try {
+      const app = initializeApp({
+        credential: applicationDefault(),
+        ...(databaseURL ? { databaseURL } : {}),
+      });
+      const result: FirebaseAdminInitResult = {
+        admin: buildAdminCompat(app),
+        error: null,
+        code: null,
+        userMessage: null,
+        missingVars: [],
+      };
+      state.result = result;
+      return result;
+    } catch (adcErr: any) {
+      const userMessage =
+        "Não foi possível inicializar o Firebase Admin com credencial padrão do ambiente. Configure GOOGLE_APPLICATION_CREDENTIALS_JSON.";
+      logOnce(
+        state,
+        "error",
+        `[FirebaseAdmin] Falha ao inicializar via Application Default Credentials: ${adcErr?.message || adcErr}`
+      );
+      const result: FirebaseAdminInitResult = {
+        admin: null,
+        error: adcErr instanceof Error ? adcErr : new Error(String(adcErr)),
+        code: "FIREBASE_ADMIN_INIT_FAILED",
+        userMessage,
+        missingVars: ["GOOGLE_APPLICATION_CREDENTIALS_JSON"],
+      };
+      state.result = result;
+      return result;
+    }
   }
 
   try {
-    // Tenta encontrar o JSON de credenciais em múltiplas variáveis de ambiente comuns
-    const serviceAccountJson = 
-      process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON || 
-      process.env.GOOGLE_APPLICATION_CREDENTIALS || 
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON ||
-      process.env.FIREBASE_SERVICE_ACCOUNT;
+    const rawValue = credEnv.value;
 
-    const credentialHelper = admin.credential || (adminNamespace as any).credential || (adminNamespace as any).default?.credential;
-    const initializeAppFn = admin.initializeApp || (adminNamespace as any).initializeApp || (adminNamespace as any).default?.initializeApp;
-
-    if (!serviceAccountJson) {
-      // Se não há variável de ambiente com o JSON e estamos na Vercel / ambiente sem ADC nativo
-      if (process.env.VERCEL || !process.env.K_SERVICE) {
-        console.warn("[FirebaseAdmin] Variável GOOGLE_APPLICATION_CREDENTIALS_JSON não está definida no ambiente da Vercel.");
-        return { 
-          admin: null, 
-          error: new Error("A variável de ambiente GOOGLE_APPLICATION_CREDENTIALS_JSON não foi configurada na Vercel.") 
-        };
-      }
-
-      // Tenta inicializar com a credencial padrão da aplicação (ADC) se estiver rodando no GCP / Cloud Run
-      try {
-        if (!credentialHelper || !initializeAppFn) {
-          throw new Error("Membros credential ou initializeApp não encontrados no Firebase Admin.");
-        }
-
-        initializeAppFn({
-          credential: credentialHelper.applicationDefault(),
-          databaseURL: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL,
-        });
-        console.log("Firebase Admin SDK inicializado usando Application Default Credentials.");
-        return { admin, error: null };
-      } catch (defaultErr: any) {
-        return {
-          admin: null,
-          error: new Error(
-            "Nenhuma variável de credenciais do Firebase foi encontrada (GOOGLE_APPLICATION_CREDENTIALS_JSON) " +
-            "e falhou ao tentar carregar a credencial padrão: " + defaultErr.message
-          )
-        };
-      }
+    // Caso 1: caminho para arquivo .json em disco
+    if (!rawValue.startsWith("{") && rawValue.endsWith(".json")) {
+      const app = initializeApp({
+        credential: applicationDefault(),
+        ...(databaseURL ? { databaseURL } : {}),
+      });
+      const result: FirebaseAdminInitResult = {
+        admin: buildAdminCompat(app),
+        error: null,
+        code: null,
+        userMessage: null,
+        missingVars: [],
+      };
+      state.result = result;
+      return result;
     }
 
+    // Caso 2: JSON puro ou codificado em Base64
     let serviceAccount: any;
-    
-    // Tenta detectar se a string é um JSON direto ou se está codificada em Base64
-    const trimmedJson = serviceAccountJson.trim();
-    if (trimmedJson.startsWith('{')) {
-      // Se começar com {, tratamos como JSON direto
-      serviceAccount = JSON.parse(trimmedJson);
+    if (rawValue.startsWith("{")) {
+      serviceAccount = JSON.parse(rawValue);
     } else {
-      // Caso contrário, tenta decodificar de Base64
-      try {
-        serviceAccount = JSON.parse(Buffer.from(trimmedJson, 'base64').toString('utf8'));
-      } catch (base64Err: any) {
-        // Se falhar ao decodificar Base64 e não começa com {, pode ser um caminho de arquivo de credencial do Google
-        // Nesse caso, se o arquivo existir, podemos deixar o Firebase Admin tentar ler pelo caminho (usando o caminho na inicialização padrão)
-        if (trimmedJson.endsWith('.json')) {
-          try {
-            if (!initializeAppFn) {
-              throw new Error("Função initializeApp não encontrada no Firebase Admin.");
-            }
-            initializeAppFn({
-              databaseURL: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL,
-            });
-            console.log("Firebase Admin SDK inicializado apontando para o arquivo de credenciais padrão em disco.");
-            return { admin, error: null };
-          } catch (fileErr: any) {
-            throw new Error(`Variável aponta para arquivo JSON, mas falhou ao inicializar: ${fileErr.message}`);
-          }
-        }
-        throw new Error(`Não foi possível decodificar as credenciais. Erro: ${base64Err.message}`);
-      }
+      const decoded = Buffer.from(rawValue, "base64").toString("utf8");
+      serviceAccount = JSON.parse(decoded);
     }
-    
-    // Validar as propriedades mínimas de uma service account para ajudar no diagnóstico
-    const requiredKeys = ['project_id', 'private_key', 'client_email'];
-    const missingKeys = requiredKeys.filter(k => !serviceAccount[k]);
+
+    const requiredKeys = ["project_id", "private_key", "client_email"];
+    const missingKeys = requiredKeys.filter((k) => !serviceAccount?.[k]);
     if (missingKeys.length > 0) {
-      throw new Error(`O JSON de credenciais está incompleto. Faltam as chaves: ${missingKeys.join(', ')}`);
+      const userMessage = `Credencial do Firebase Admin (${credEnv.name}) incompleta: faltam os campos ${missingKeys.join(", ")}.`;
+      logOnce(state, "error", `[FirebaseAdmin] ${userMessage}`);
+      const result: FirebaseAdminInitResult = {
+        admin: null,
+        error: new Error(userMessage),
+        code: "FIREBASE_ADMIN_INVALID_CREDENTIALS",
+        userMessage,
+        missingVars: [credEnv.name],
+      };
+      state.result = result;
+      return result;
     }
 
-    // Correção CRÍTICA para a Vercel e outros ambientes de produção:
-    // Às vezes as quebras de linha '\n' da private_key são escapadas como '\\n' (string literal de duas barras e um n).
-    // Precisamos substituir '\\n' por '\n' real para que a chave privada PEM seja válida.
-    if (serviceAccount.private_key && typeof serviceAccount.private_key === 'string') {
-      serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, '\n');
+    // Corrige quebras de linha escapadas ('\\n') comuns em variáveis de ambiente na Vercel
+    if (typeof serviceAccount.private_key === "string") {
+      serviceAccount.private_key = serviceAccount.private_key.replace(/\\n/g, "\n");
     }
 
-    if (!credentialHelper || !initializeAppFn) {
-      throw new Error("Membros credential ou initializeApp não encontrados no Firebase Admin ao tentar inicializar com cert.");
-    }
-
-    initializeAppFn({
-      credential: credentialHelper.cert(serviceAccount),
-      // O databaseURL é necessário para o Realtime Database via Admin SDK
-      databaseURL: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL,
+    const app = initializeApp({
+      credential: cert(serviceAccount),
+      ...(databaseURL ? { databaseURL } : {}),
     });
-    
-    console.log("Firebase Admin SDK inicializado com sucesso usando credenciais JSON estruturadas.");
-    return { admin, error: null };
 
+    const result: FirebaseAdminInitResult = {
+      admin: buildAdminCompat(app),
+      error: null,
+      code: null,
+      userMessage: null,
+      missingVars: [],
+    };
+    state.result = result;
+    return result;
   } catch (error: any) {
-    console.error("Falha CRÍTICA ao inicializar o Firebase Admin SDK:", error);
-    return { admin: null, error };
+    const userMessage = `Falha ao interpretar/inicializar ${credEnv.name}. Verifique se o valor é um JSON válido da conta de serviço (ou Base64).`;
+    logOnce(
+      state,
+      "error",
+      `[FirebaseAdmin] ${userMessage} Detalhe técnico: ${error?.code || error?.name || "erro"}`
+    );
+    const result: FirebaseAdminInitResult = {
+      admin: null,
+      error: error instanceof Error ? error : new Error(String(error)),
+      code: "FIREBASE_ADMIN_INVALID_CREDENTIALS",
+      userMessage,
+      missingVars: [credEnv.name],
+    };
+    state.result = result;
+    return result;
   }
 }

@@ -14,6 +14,7 @@ import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError, type SecurityRuleContext } from '@/firebase/errors';
 import { logEvent } from '@/lib/audit';
 import { useUser } from '@/contexts/UserContext';
+import { visitorFetch } from '@/lib/apiClient';
 
 
 interface EditCasaModalProps {
@@ -27,9 +28,11 @@ interface EditCasaModalProps {
   onDeleteRequest: (house: Casa) => void;
   territoryNumber?: string;
   quadraName?: string;
+  isVisitorMode?: boolean;
+  visitorName?: string;
 }
 
-export function EditCasaModal({ isOpen, onClose, casa, territoryId, quadraId, onCasaUpdated, congregationId, onDeleteRequest, territoryNumber, quadraName }: EditCasaModalProps) {
+export function EditCasaModal({ isOpen, onClose, casa, territoryId, quadraId, onCasaUpdated, congregationId, onDeleteRequest, territoryNumber, quadraName, isVisitorMode = false, visitorName: visitorNameProp }: EditCasaModalProps) {
   const { user } = useUser();
   const [formData, setFormData] = useState(casa);
   const [error, setError] = useState('');
@@ -74,9 +77,38 @@ export function EditCasaModal({ isOpen, onClose, casa, territoryId, quadraId, on
 
     const detailText = `Editou a casa ${casa.number} na ${quadraName || 'quadra'} do território ${territoryNumber || territoryId}.${changes.length > 0 ? ` [${changes.join(' | ')}]` : ''}`;
 
-    const rawName = user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
-    const isVis = !user;
+    const rawName = visitorNameProp || user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
+    const isVis = isVisitorMode || !user;
     const actorDisplayName = isVis ? (rawName.includes('(Visitante)') ? rawName : `${rawName} (Visitante)`) : rawName;
+
+    if (isVisitorMode) {
+      try {
+        const res = await visitorFetch('/api/visitor/houses/action', congregationId, territoryId, {
+          method: 'POST',
+          body: JSON.stringify({
+            congregationId,
+            territoryId,
+            quadraId,
+            casaId: casa.id,
+            action: 'edit',
+            number: formData.number,
+            observations: formData.observations,
+            visitorName: rawName,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Não foi possível salvar a casa.');
+        }
+        onCasaUpdated();
+        onClose();
+      } catch (err: any) {
+        setError(err?.message || 'Erro ao salvar as alterações.');
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
 
     const territoryRef = doc(db, 'congregations', congregationId, 'territories', territoryId);
     const activityHistoryRef = collection(territoryRef, 'activityHistory');
@@ -90,6 +122,7 @@ export function EditCasaModal({ isOpen, onClose, casa, territoryId, quadraId, on
           type: 'edit',
           activityDate: Timestamp.now(),
           description: `Editou a casa ${casa.number} (da ${quadraName || 'quadra'})${changes.length > 0 ? ` [${changes.join(' | ')}]` : ''}.`,
+          userId: user?.uid || '',
           userName: actorDisplayName,
           user: actorDisplayName,
           createdAt: serverTimestamp(),

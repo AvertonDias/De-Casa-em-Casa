@@ -1,117 +1,231 @@
 "use client";
 
 import { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { useUser } from '@/contexts/UserContext';
 import { app, db, messaging, auth } from '@/lib/firebase';
-import { collection, query, where, onSnapshot, doc, updateDoc, serverTimestamp, arrayUnion } from 'firebase/firestore';
+import { doc, updateDoc, serverTimestamp, arrayUnion } from 'firebase/firestore';
 import { useToast } from '@/hooks/use-toast';
-import { type Notification as AppNotification } from '@/types/types';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { PushNotifications } from '@capacitor/push-notifications';
+import { PushNotifications, type ActionPerformed, type PushNotificationSchema, type Token } from '@capacitor/push-notifications';
+import { sendPushNotification, registerPushDevice, type SendPushResult } from '@/lib/sendPushNotification';
+import {
+  PUSH_ANDROID_CHANNEL_ID,
+  PUSH_ANDROID_CHANNEL_NAME,
+  getDevicePlatform,
+  getOrCreateDeviceId,
+  normalizeRelativeLink,
+} from '@/lib/pushUtils';
+import { errorEmitter } from '@/firebase/error-emitter';
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
-import { sendPushNotification } from '@/lib/sendPushNotification';
-import { errorEmitter } from '@/firebase/error-emitter';
+export interface UseWebNotificationsOptions {
+  /**
+   * Quando true, anexa os listeners globais (FCM onMessage / Capacitor PushNotifications)
+   * e sincroniza/registra o token automaticamente ao abrir o app com permissão concedida.
+   * Use true apenas em um único ponto montado (ex.: DashboardLayout) para evitar duplicidade.
+   */
+  attachListeners?: boolean;
+}
 
-export function useWebNotifications() {
+const seenForegroundTags = new Set<string>();
+
+function markTagAsSeen(tag?: string): boolean {
+  if (!tag) return false;
+  if (seenForegroundTags.has(tag)) return true;
+  seenForegroundTags.add(tag);
+  if (seenForegroundTags.size > 100) {
+    const first = seenForegroundTags.values().next().value;
+    if (first) seenForegroundTags.delete(first);
+  }
+  return false;
+}
+
+async function ensureAndroidHighImportanceChannel(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+
+  try {
+    await PushNotifications.createChannel({
+      id: PUSH_ANDROID_CHANNEL_ID,
+      name: PUSH_ANDROID_CHANNEL_NAME,
+      description: 'Notificações urgentes de designações e atrasos de território.',
+      importance: 5,
+      visibility: 1,
+      sound: 'default',
+      vibration: true,
+      lights: true,
+    });
+  } catch (err) {
+    console.warn('[Capacitor Push] Não foi possível criar canal PushNotifications:', err);
+  }
+
+  try {
+    await LocalNotifications.createChannel({
+      id: PUSH_ANDROID_CHANNEL_ID,
+      name: PUSH_ANDROID_CHANNEL_NAME,
+      description: 'Notificações em primeiro plano de territórios.',
+      importance: 5,
+      visibility: 1,
+      sound: 'default',
+      vibration: true,
+      lights: true,
+    });
+  } catch (err) {
+    console.warn('[Capacitor Push] Não foi possível criar canal LocalNotifications:', err);
+  }
+}
+
+async function persistTokenForCurrentDevice(userId: string, token: string): Promise<{ ok: boolean; error?: string }> {
+  const cleanToken = token.trim();
+  if (!cleanToken || !userId) {
+    return { ok: false, error: 'Token ou usuário inválido.' };
+  }
+
+  const deviceId = getOrCreateDeviceId();
+  const platform = getDevicePlatform();
+
+  // 1. Grava em users/{uid}/devices/{deviceId} + mantém fcmToken/fcmTokens legados (via Admin SDK)
+  const apiRes = await registerPushDevice({ deviceId, token: cleanToken, platform });
+  if (apiRes.success) {
+    return { ok: true };
+  }
+
+  // 2. Fallback seguro para os campos legados sem sobrescrever tokens de outros dispositivos
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      fcmToken: cleanToken,
+      fcmTokens: arrayUnion(cleanToken),
+      pushNotificationsEnabled: true,
+      notificationPromptHandled: true,
+      pushSubscriptionUpdated: serverTimestamp(),
+    });
+    return {
+      ok: true,
+      error: apiRes.error,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: apiRes.error || err?.message || 'Falha ao salvar token do dispositivo.',
+    };
+  }
+}
+
+export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
+  const { attachListeners = false } = options;
+  const router = useRouter();
   const { user } = useUser();
   const { toast } = useToast();
   const [permission, setPermission] = useState<NotificationPermissionState>('default');
   const [isSupported, setIsSupported] = useState(false);
   const [loadingPermission, setLoadingPermission] = useState(false);
+  const [sendingTest, setSendingTest] = useState(false);
 
-  // Verificação inicial do suporte a notificações no navegador ou aplicativo nativo Capacitor
+  // Verificação inicial do suporte e permissão atual no navegador ou aplicativo nativo Capacitor
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      if (Capacitor.isNativePlatform()) {
-        setIsSupported(true);
-        LocalNotifications.checkPermissions().then((status) => {
-          if (status.display === 'granted') {
+    if (typeof window === 'undefined') return;
+
+    if (Capacitor.isNativePlatform()) {
+      setIsSupported(true);
+      PushNotifications.checkPermissions()
+        .then((status) => {
+          if (status.receive === 'granted') {
             setPermission('granted');
-          } else if (status.display === 'denied') {
+          } else if (status.receive === 'denied') {
             setPermission('denied');
           } else {
             setPermission('default');
           }
-        }).catch(() => setPermission('default'));
-      } else if ('Notification' in window) {
-        setIsSupported(true);
-        setPermission(Notification.permission as NotificationPermissionState);
-      } else {
-        setIsSupported(false);
-        setPermission('unsupported');
-      }
+        })
+        .catch(() => {
+          LocalNotifications.checkPermissions()
+            .then((localStatus) => {
+              if (localStatus.display === 'granted') setPermission('granted');
+              else if (localStatus.display === 'denied') setPermission('denied');
+              else setPermission('default');
+            })
+            .catch(() => setPermission('default'));
+        });
+    } else if ('Notification' in window) {
+      setIsSupported(true);
+      setPermission(Notification.permission as NotificationPermissionState);
+    } else {
+      setIsSupported(false);
+      setPermission('unsupported');
     }
   }, []);
 
-  // Exibir Notificação do Sistema via Capacitor Native ou Web Service Worker / Notification API
-  const showSystemNotification = useCallback((title: string, body: string, link?: string) => {
+  // Exibir Notificação Local do Sistema via Capacitor Native ou Web Service Worker
+  const showSystemNotification = useCallback((title: string, body: string, link?: string, tag?: string) => {
     if (typeof window === 'undefined') return;
 
-    const targetUrl = link || '/dashboard/notificacoes';
+    const targetUrl = normalizeRelativeLink(link);
+    const notifTag = tag || `dcec-local-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
 
-    // Suporte para aplicativo Android/iOS via Capacitor APK
     if (Capacitor.isNativePlatform()) {
-      LocalNotifications.schedule({
-        notifications: [
-          {
-            title: title || 'Nova Notificação 🗺️',
-            body: body || 'Você possui uma nova mensagem ou território.',
-            id: Math.floor(Math.random() * 1000000),
-            schedule: { at: new Date(Date.now() + 100) },
-            extra: { url: targetUrl },
-            actionTypeId: '',
-          }
-        ]
-      }).catch((err) => {
-        console.warn("Erro ao disparar notificação local no Capacitor:", err);
+      void ensureAndroidHighImportanceChannel().finally(() => {
+        LocalNotifications.schedule({
+          notifications: [
+            {
+              title: title || 'De Casa em Casa',
+              body: body || 'Você possui uma nova notificação.',
+              id: Math.floor(Math.random() * 1000000),
+              channelId: PUSH_ANDROID_CHANNEL_ID,
+              schedule: { at: new Date(Date.now() + 100) },
+              extra: { url: targetUrl, link: targetUrl },
+              actionTypeId: '',
+            },
+          ],
+        }).catch((err) => {
+          console.warn('[Capacitor Push] Erro ao exibir notificação local:', err?.message || err);
+        });
       });
       return;
     }
 
-    // Suporte para navegadores web e PWA
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
-    const options: any = {
+    const notifOptions: NotificationOptions & { vibrate?: number[]; renotify?: boolean } = {
       body,
       icon: '/images/Logo_v3.png',
       badge: '/images/De casa em casa pb.png',
       vibrate: [200, 100, 200],
-      data: { url: targetUrl },
-      tag: 'de-casa-em-casa-notif-' + Date.now() + '-' + Math.floor(Math.random() * 10000),
-      renotify: true
+      data: { url: targetUrl, link: targetUrl },
+      tag: notifTag,
+      renotify: true,
     };
 
     const sendDirectNotification = () => {
       try {
-        new Notification(title, options);
+        new Notification(title, notifOptions);
       } catch (e) {
-        console.warn("Construtor direto de Notificação não suportado ou bloqueado:", e);
+        console.warn('[Web Push] Construtor direto de Notificação bloqueado:', e);
       }
     };
 
     if ('serviceWorker' in navigator) {
-      (async () => {
+      void (async () => {
         try {
-          // Garante o registro do Service Worker
-          let reg = await navigator.serviceWorker.getRegistration();
+          let reg = await navigator.serviceWorker.getRegistration('/');
+          if (!reg) {
+            reg = await navigator.serviceWorker.getRegistration();
+          }
           if (!reg) {
             reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
           }
 
-          // Aguarda o Service Worker ficar ativado (ready) no Chrome/Edge/Samsung Internet
           const readyPromise = navigator.serviceWorker.ready;
           const timeoutPromise = new Promise<null>((res) => setTimeout(() => res(null), 2000));
           const activeReg = (await Promise.race([readyPromise, timeoutPromise])) || reg;
 
           if (activeReg && 'showNotification' in activeReg) {
-            await activeReg.showNotification(title, options);
+            await activeReg.showNotification(title, notifOptions);
             return;
           }
         } catch (err) {
-          console.warn("Erro ao notificar via ServiceWorker:", err);
+          console.warn('[Web Push] Erro ao notificar via ServiceWorker:', err);
         }
         sendDirectNotification();
       })();
@@ -120,32 +234,49 @@ export function useWebNotifications() {
     }
   }, []);
 
-  // Função dedicada para obter e sincronizar o token FCM no Web/PWA
+  // Sincroniza/renova o token FCM na Web/PWA sem apagar tokens de outros dispositivos
   const syncWebFcmToken = useCallback(async (userId: string, showToasts: boolean = false) => {
     if (typeof window === 'undefined' || Capacitor.isNativePlatform()) return null;
+
+    const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim();
+    if (!vapidKey) {
+      errorEmitter.emit('fcm-token-error', {
+        message: 'A variável de ambiente NEXT_PUBLIC_FIREBASE_VAPID_KEY não está configurada.',
+        userId,
+        context: 'syncWebFcmToken (VAPID ausente)',
+        permission: 'Notification' in window ? Notification.permission : 'unsupported',
+      });
+
+      if (showToasts) {
+        toast({
+          title: 'Chave VAPID ausente',
+          description: 'Configure NEXT_PUBLIC_FIREBASE_VAPID_KEY nas variáveis de ambiente para ativar push no navegador.',
+          variant: 'destructive',
+        });
+      }
+      return null;
+    }
 
     try {
       if (!('serviceWorker' in navigator)) {
         if (showToasts) {
           toast({
-            title: "Navegador não suporta Service Worker",
-            description: "Este navegador não suporta notificações em segundo plano.",
-            variant: "destructive"
+            title: 'Navegador não suporta Service Worker',
+            description: 'Este navegador não suporta notificações em segundo plano.',
+            variant: 'destructive',
           });
         }
         return null;
       }
 
-      // 1. Verificar se Firebase Messaging é suportado neste navegador
       const { isSupported: isMessagingSupported, getMessaging, getToken } = await import('firebase/messaging');
       const supported = await isMessagingSupported().catch(() => false);
       if (!supported) {
-        console.warn("[FCM] Firebase Messaging não é suportado neste navegador/ambiente.");
         if (showToasts) {
           toast({
-            title: "Notificações Indisponíveis",
-            description: "Seu navegador ou modo de navegação (privada/incógnito) bloqueia o serviço de notificações do Firebase.",
-            variant: "destructive"
+            title: 'Notificações Indisponíveis',
+            description: 'Seu navegador ou modo privado bloqueia o serviço de mensagens push do Firebase.',
+            variant: 'destructive',
           });
         }
         return null;
@@ -153,7 +284,6 @@ export function useWebNotifications() {
 
       const msgObj = messaging || getMessaging(app);
 
-      // 2. Obter ou registrar o Service Worker principal (/sw.js)
       let swRegistration = await navigator.serviceWorker.getRegistration('/');
       if (!swRegistration) {
         swRegistration = await navigator.serviceWorker.getRegistration();
@@ -162,10 +292,9 @@ export function useWebNotifications() {
         swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
       }
 
-      // 3. Aguardar o Service Worker estar pronto e ativado
       const readyRegistration = await Promise.race([
         navigator.serviceWorker.ready,
-        new Promise<undefined>((res) => setTimeout(() => res(undefined), 8000))
+        new Promise<undefined>((res) => setTimeout(() => res(undefined), 8000)),
       ]);
 
       const activeSw = readyRegistration || swRegistration;
@@ -174,8 +303,9 @@ export function useWebNotifications() {
         await new Promise<void>((resolve) => {
           const worker = activeSw.installing || activeSw.waiting;
           if (worker) {
-            const stateChangeHandler = (e: any) => {
-              if (e.target.state === 'activated') {
+            const stateChangeHandler = (e: Event) => {
+              const target = e.target as ServiceWorker | null;
+              if (target?.state === 'activated') {
                 worker.removeEventListener('statechange', stateChangeHandler);
                 resolve();
               }
@@ -188,12 +318,7 @@ export function useWebNotifications() {
         });
       }
 
-      console.info("[SW FCM Monitor] ✅ Service Worker inicializado e ativo. O servidor da Vercel envia as notificações push diretamente para os servidores do FCM, que repassam para o navegador mesmo com o aplicativo fechado ou em segundo plano.");
-
-      const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY || "BD_279ckw7U8KPc5KFJX-8V2UFyvJhnWVqa-XgvJnb91RHf0bjBn21hDHMOKxq1Hb2bEFnOdeclWRnKKsbFfhbk";
-
-      // 4. Gerar o token com retentativas automáticas
-      let fcmToken = null;
+      let fcmToken: string | null = null;
       let lastError: any = null;
       let attempt = 0;
       while (!fcmToken && attempt < 3) {
@@ -201,115 +326,231 @@ export function useWebNotifications() {
         try {
           fcmToken = await getToken(msgObj, {
             vapidKey,
-            serviceWorkerRegistration: activeSw
+            serviceWorkerRegistration: activeSw,
           });
         } catch (tokenErr) {
           lastError = tokenErr;
-          console.warn(`[FCM] Tentativa ${attempt} de obter token falhou:`, tokenErr);
           if (attempt < 3) {
-            await new Promise((res) => setTimeout(res, 2000));
+            await new Promise((res) => setTimeout(res, 1500));
           }
         }
       }
 
       if (fcmToken && userId) {
-        await updateDoc(doc(db, 'users', userId), {
-          fcmToken,
-          fcmTokens: arrayUnion(fcmToken),
-          pushNotificationsEnabled: true,
-          notificationPromptHandled: true,
-          pushSubscriptionUpdated: serverTimestamp()
-        }).catch(console.warn);
-        console.log("[FCM] Token gerado e salvo com sucesso:", fcmToken);
+        const saved = await persistTokenForCurrentDevice(userId, fcmToken);
+        if (!saved.ok) {
+          errorEmitter.emit('fcm-token-error', {
+            message: saved.error || 'Falha ao salvar o token do dispositivo no servidor.',
+            userId,
+            context: 'persistTokenForCurrentDevice',
+          });
+          if (showToasts) {
+            toast({
+              title: 'Erro ao salvar dispositivo',
+              description: saved.error || 'O token foi gerado, mas não pôde ser salvo no servidor.',
+              variant: 'destructive',
+            });
+          }
+          return null;
+        }
 
         if (showToasts) {
           toast({
-            title: "Token Gerado com Sucesso! 🎉",
-            description: "Seu dispositivo está pronto para receber notificações push.",
+            title: 'Dispositivo sincronizado!',
+            description: saved.error
+              ? `Token salvo em modo legado (aviso: ${saved.error}).`
+              : 'Seu dispositivo está pronto para receber notificações push.',
           });
         }
         return fcmToken;
-      } else {
-        errorEmitter.emit('fcm-token-error', {
-          message: lastError?.message || "Não foi possível gerar o token FCM após 3 tentativas.",
-          userId,
-          error: lastError,
-          context: "syncWebFcmToken",
-          permission: typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
-        });
-
-        if (showToasts) {
-          toast({
-            title: "Não foi possível gerar o token FCM",
-            description: lastError?.message || "O Firebase não retornou o token para este navegador. Verifique se o navegador está permitindo push.",
-            variant: "destructive"
-          });
-        }
       }
-    } catch (fcmErr: any) {
-      console.warn("[FCM] Erro geral ao obter token do FCM no navegador:", fcmErr);
+
       errorEmitter.emit('fcm-token-error', {
-        message: fcmErr?.message || "Exceção ao comunicar com o servidor de mensagens do Firebase.",
+        message: lastError?.message || 'Não foi possível gerar o token FCM após 3 tentativas.',
         userId,
-        error: fcmErr,
-        context: "syncWebFcmToken (catch)",
-        permission: typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+        error: lastError,
+        context: 'syncWebFcmToken',
+        permission: 'Notification' in window ? Notification.permission : 'unsupported',
       });
 
       if (showToasts) {
         toast({
-          title: "Erro ao sincronizar token",
-          description: fcmErr?.message || "Ocorreu uma falha ao comunicar com o servidor de mensagens do Firebase.",
-          variant: "destructive"
+          title: 'Não foi possível gerar o token FCM',
+          description: lastError?.message || 'O Firebase não retornou um token para este navegador.',
+          variant: 'destructive',
+        });
+      }
+    } catch (fcmErr: any) {
+      errorEmitter.emit('fcm-token-error', {
+        message: fcmErr?.message || 'Exceção ao comunicar com o serviço de mensagens do Firebase.',
+        userId,
+        error: fcmErr,
+        context: 'syncWebFcmToken (catch)',
+        permission: 'Notification' in window ? Notification.permission : 'unsupported',
+      });
+
+      if (showToasts) {
+        toast({
+          title: 'Erro ao sincronizar token',
+          description: fcmErr?.message || 'Falha ao comunicar com o serviço de mensagens do Firebase.',
+          variant: 'destructive',
         });
       }
     }
     return null;
   }, [toast]);
 
-  // Listener para captura do token nativo no Android (Capacitor)
+  // Listeners nativos Capacitor (apenas uma instância global via attachListeners=true)
   useEffect(() => {
-    if (Capacitor.isNativePlatform() && user?.uid) {
-      let listener: any = null;
+    if (!attachListeners || !Capacitor.isNativePlatform() || !user?.uid) return;
+    const currentUid = user.uid;
+
+    const handles: Array<{ remove: () => Promise<void> | void }> = [];
+    let cancelled = false;
+
+    const setupNativePush = async () => {
+      await ensureAndroidHighImportanceChannel();
+
       try {
-        listener = PushNotifications.addListener('registration', async (token) => {
-          if (token?.value) {
-            console.log('[Capacitor Push] Token recebido:', token.value);
-            await updateDoc(doc(db, 'users', user.uid), {
-              fcmToken: token.value,
-              pushNotificationsEnabled: true,
-              notificationPromptHandled: true,
-              pushSubscriptionUpdated: serverTimestamp(),
-              platform: 'capacitor_android'
-            }).catch(console.warn);
+        const regHandle = await PushNotifications.addListener('registration', async (token: Token) => {
+          if (!token?.value) return;
+          const saved = await persistTokenForCurrentDevice(currentUid, token.value);
+          if (!saved.ok) {
+            errorEmitter.emit('fcm-token-error', {
+              message: saved.error || 'Falha ao salvar token nativo do Android.',
+              userId: currentUid,
+              context: 'Capacitor registration',
+            });
           }
         });
-      } catch (err) {
-        console.warn("[Capacitor Push] Erro ao registrar listener:", err);
-      }
+        handles.push(regHandle);
 
-      return () => {
-        if (listener && typeof listener.remove === 'function') {
-          listener.remove();
+        const regErrHandle = await PushNotifications.addListener('registrationError', (err) => {
+          const message = err?.error || 'Falha ao registrar notificações push no Android.';
+          console.warn('[Capacitor Push] registrationError:', message);
+          errorEmitter.emit('fcm-token-error', {
+            message,
+            userId: currentUid,
+            context: 'Capacitor registrationError',
+          });
+        });
+        handles.push(regErrHandle);
+
+        const receivedHandle = await PushNotifications.addListener(
+          'pushNotificationReceived',
+          (notification: PushNotificationSchema) => {
+            const data = (notification.data || {}) as Record<string, string>;
+            const tag = data.tag || (data.notifId ? `dcec-${data.notifId}` : notification.id);
+            if (markTagAsSeen(tag)) return;
+
+            const title = notification.title || data.title || 'De Casa em Casa';
+            const body = notification.body || data.body || '';
+            const link = normalizeRelativeLink(data.link || data.url || data.click_action);
+
+            // Exibe uma única notificação em primeiro plano via canal de importância alta
+            showSystemNotification(title, body, link, tag);
+          }
+        );
+        handles.push(receivedHandle);
+
+        const actionHandle = await PushNotifications.addListener(
+          'pushNotificationActionPerformed',
+          (action: ActionPerformed) => {
+            const data = (action.notification?.data || {}) as Record<string, string>;
+            const targetUrl = normalizeRelativeLink(data.link || data.url || data.click_action);
+            router.push(targetUrl);
+          }
+        );
+        handles.push(actionHandle);
+
+        const localActionHandle = await LocalNotifications.addListener(
+          'localNotificationActionPerformed',
+          (action) => {
+            const extra = (action.notification?.extra || {}) as Record<string, string>;
+            const targetUrl = normalizeRelativeLink(extra.url || extra.link);
+            router.push(targetUrl);
+          }
+        );
+        handles.push(localActionHandle);
+
+        // Registra o push a cada abertura do aplicativo quando a permissão já está concedida
+        if (!cancelled) {
+          const permStatus = await PushNotifications.checkPermissions();
+          if (permStatus.receive === 'granted') {
+            await PushNotifications.register();
+          }
         }
-      };
-    }
-  }, [user?.uid]);
+      } catch (err: any) {
+        console.warn('[Capacitor Push] Erro ao configurar listeners nativos:', err?.message || err);
+      }
+    };
 
-  // Tentar sincronizar/gerar o token automaticamente ao abrir o app se a permissão já estiver concedida
+    void setupNativePush();
+
+    return () => {
+      cancelled = true;
+      handles.forEach((h) => {
+        try {
+          void h.remove();
+        } catch {
+          // ignora erro na remoção
+        }
+      });
+    };
+  }, [attachListeners, user?.uid, router, showSystemNotification]);
+
+  // Web/PWA: sincroniza token automaticamente ao abrir logado com permissão concedida
+  // e escuta mensagens FCM em primeiro plano (fonte única, sem duplicar com Firestore onSnapshot).
   useEffect(() => {
-    if (user?.uid && permission === 'granted' && !Capacitor.isNativePlatform()) {
-      syncWebFcmToken(user.uid);
-    }
-  }, [user?.uid, permission, syncWebFcmToken]);
+    if (!attachListeners || typeof window === 'undefined' || Capacitor.isNativePlatform()) return;
+    if (!user?.uid || permission !== 'granted') return;
+    if (!auth.currentUser || auth.currentUser.isAnonymous || auth.currentUser.uid !== user.uid) return;
+
+    void syncWebFcmToken(user.uid);
+
+    let unsubscribeOnMessage: (() => void) | null = null;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const { isSupported: isMessagingSupported, getMessaging, onMessage } = await import('firebase/messaging');
+        const supported = await isMessagingSupported().catch(() => false);
+        if (!supported || cancelled) return;
+
+        const msgObj = messaging || getMessaging(app);
+        unsubscribeOnMessage = onMessage(msgObj, (payload) => {
+          const data = payload?.data || {};
+          const tag =
+            data.tag ||
+            (data.notifId ? `dcec-${data.notifId}` : payload?.messageId || `dcec-fg-${Date.now()}`);
+          if (markTagAsSeen(tag)) return;
+
+          const title = payload?.notification?.title || data.title || 'De Casa em Casa';
+          const body = payload?.notification?.body || data.body || '';
+          const link = normalizeRelativeLink(data.link || data.click_action);
+
+          showSystemNotification(title, body, link, tag);
+        });
+      } catch (err: any) {
+        console.warn('[Web Push] Erro ao registrar listener onMessage:', err?.message || err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeOnMessage) {
+        unsubscribeOnMessage();
+      }
+    };
+  }, [attachListeners, user?.uid, permission, syncWebFcmToken, showSystemNotification]);
 
   // Solicitar permissão de notificação no navegador ou Android APK
   const requestPermission = useCallback(async () => {
     if (!isSupported) {
       toast({
-        title: "Dispositivo não suportado",
-        description: "Seu sistema ou navegador atual não suporta notificações push de sistema.",
-        variant: "destructive"
+        title: 'Dispositivo não suportado',
+        description: 'Seu sistema ou navegador atual não suporta notificações push.',
+        variant: 'destructive',
       });
       return false;
     }
@@ -317,112 +558,102 @@ export function useWebNotifications() {
     setLoadingPermission(true);
 
     try {
-      // 1. Se estiver rodando como APK no Android (Capacitor)
       if (Capacitor.isNativePlatform()) {
-        const localPerm = await LocalNotifications.requestPermissions();
-        let pushGranted = false;
+        await ensureAndroidHighImportanceChannel();
+        const pushPerm = await PushNotifications.requestPermissions();
+        const localPerm = await LocalNotifications.requestPermissions().catch(() => ({ display: 'prompt' as const }));
 
-        try {
-          const pushPerm = await PushNotifications.requestPermissions();
-          if (pushPerm.receive === 'granted') {
-            await PushNotifications.register();
-            pushGranted = true;
-          }
-        } catch (pushErr) {
-          console.warn("PushNotifications register error:", pushErr);
-        }
-
-        if (localPerm.display === 'granted' || pushGranted) {
+        if (pushPerm.receive === 'granted') {
           setPermission('granted');
+          await PushNotifications.register();
 
           if (user?.uid) {
             await updateDoc(doc(db, 'users', user.uid), {
               pushNotificationsEnabled: true,
               notificationPromptHandled: true,
               pushSubscriptionUpdated: serverTimestamp(),
-              platform: 'capacitor_android'
             }).catch(console.warn);
           }
 
           toast({
-            title: "Notificações no Android Ativadas! 🎉",
-            description: "Você receberá alertas no seu celular sempre que um novo território for designado.",
+            title: 'Notificações no Android ativadas!',
+            description: 'Você receberá alertas mesmo com o aplicativo fechado.',
           });
-
-          showSystemNotification(
-            "Notificações Ativadas! 🔔",
-            "Você aceitou receber notificações. A partir de agora, você receberá mensagens e avisos do aplicativo diretamente no seu celular!",
-            "/dashboard/notificacoes"
-          );
           return true;
-        } else {
-          setPermission('denied');
+        }
+
+        if (localPerm.display === 'granted') {
+          setPermission('default');
           toast({
-            title: "Permissão negada no Android",
-            description: "Permita as notificações nas configurações do seu celular.",
-            variant: "destructive"
+            title: 'Permissão de push pendente',
+            description: 'Apenas notificações locais foram liberadas. Libere notificações push nas configurações do Android.',
+            variant: 'destructive',
           });
           return false;
         }
+
+        setPermission('denied');
+        toast({
+          title: 'Permissão negada no Android',
+          description: 'Permita as notificações nas configurações do seu celular.',
+          variant: 'destructive',
+        });
+        return false;
       }
 
-      // 2. Se estiver rodando via Navegador Web / PWA
       const result = await Notification.requestPermission();
       setPermission(result as NotificationPermissionState);
 
       if (result === 'granted') {
-        let fcmToken = null;
+        let tokenGenerated = false;
         if (user?.uid) {
-          fcmToken = await syncWebFcmToken(user.uid);
+          const token = await syncWebFcmToken(user.uid, true);
+          tokenGenerated = Boolean(token);
         }
 
-        if (user?.uid && !fcmToken) {
+        if (user?.uid && !tokenGenerated) {
           await updateDoc(doc(db, 'users', user.uid), {
             pushNotificationsEnabled: true,
             notificationPromptHandled: true,
-            pushSubscriptionUpdated: serverTimestamp()
+            pushSubscriptionUpdated: serverTimestamp(),
           }).catch(console.warn);
+          return false;
         }
 
         toast({
-          title: "Notificações ativadas! 🎉",
-          description: "Você receberá alertas no seu celular/computador sobre territórios vencidos e novas designações.",
+          title: 'Notificações ativadas!',
+          description: 'Você receberá alertas sobre territórios vencidos e novas designações.',
         });
-
-        // Dispara notificação de confirmação e boas-vindas
-        showSystemNotification(
-          "Notificações Ativadas! 🔔",
-          "Você aceitou receber notificações. A partir de agora, você receberá mensagens e avisos do aplicativo no seu dispositivo!",
-          "/dashboard/notificacoes"
-        );
         return true;
-      } else if (result === 'denied') {
+      }
+
+      if (result === 'denied') {
         if (user?.uid) {
           await updateDoc(doc(db, 'users', user.uid), {
             pushNotificationsEnabled: false,
-            notificationPromptHandled: true
+            notificationPromptHandled: true,
           }).catch(console.warn);
         }
 
         toast({
-          title: "Notificações bloqueadas",
-          description: "A permissão foi negada no navegador. Para reativar, altere nas configurações de site.",
-          variant: "destructive"
+          title: 'Notificações bloqueadas',
+          description: 'A permissão foi negada no navegador. Reative nas configurações do site.',
+          variant: 'destructive',
         });
         return false;
       }
-    } catch (error) {
-      console.error("Erro ao solicitar permissão de notificação:", error);
+    } catch (error: any) {
+      console.error('Erro ao solicitar permissão de notificação:', error?.message || error);
       toast({
-        title: "Erro ao ativar notificações",
-        description: "Não foi possível obter a permissão no seu dispositivo.",
-        variant: "destructive"
+        title: 'Erro ao ativar notificações',
+        description: 'Não foi possível obter a permissão no seu dispositivo.',
+        variant: 'destructive',
       });
     } finally {
       setLoadingPermission(false);
     }
     return false;
-  }, [isSupported, user?.uid, toast, showSystemNotification]);
+  }, [isSupported, user?.uid, toast, syncWebFcmToken]);
 
   // Desativar notificações push no perfil do usuário
   const disableNotifications = useCallback(async () => {
@@ -432,19 +663,19 @@ export function useWebNotifications() {
       await updateDoc(doc(db, 'users', user.uid), {
         pushNotificationsEnabled: false,
         notificationPromptHandled: true,
-        pushSubscriptionUpdated: serverTimestamp()
+        pushSubscriptionUpdated: serverTimestamp(),
       });
       toast({
-        title: "Notificações Desativadas 🔕",
-        description: "Você desativou os alertas de notificação push no aplicativo.",
+        title: 'Notificações desativadas',
+        description: 'Você desativou os alertas push no aplicativo.',
       });
       return true;
     } catch (err) {
-      console.error("Erro ao desativar notificações:", err);
+      console.error('Erro ao desativar notificações:', err);
       toast({
-        title: "Erro ao desativar",
-        description: "Não foi possível desativar as notificações no momento.",
-        variant: "destructive"
+        title: 'Erro ao desativar',
+        description: 'Não foi possível desativar as notificações no momento.',
+        variant: 'destructive',
       });
       return false;
     } finally {
@@ -452,81 +683,85 @@ export function useWebNotifications() {
     }
   }, [user?.uid, toast]);
 
-  // Enviar uma notificação de teste
-  const sendTestNotification = useCallback(() => {
+  // Teste local explícito (não chama a API nem simula entrega push)
+  const sendLocalTestNotification = useCallback(() => {
     if (permission !== 'granted') {
-      requestPermission();
+      void requestPermission();
       return;
     }
 
     showSystemNotification(
-      "Teste de Notificação Push 🗺️",
-      "As notificações push do De Casa em Casa estão funcionando perfeitamente no seu aplicativo!",
-      "/dashboard/notificacoes"
+      'Teste local — De Casa em Casa',
+      'Este alerta foi exibido localmente neste dispositivo (não passou pelo servidor FCM).',
+      '/dashboard/notificacoes'
     );
-
-    if (user?.uid) {
-      sendPushNotification({
-        userId: user.uid,
-        title: "Teste de Notificação Push 🗺️",
-        body: "As notificações push do De Casa em Casa estão funcionando perfeitamente no seu aplicativo!",
-        link: "/dashboard/notificacoes"
-      });
-    }
 
     toast({
-      title: "Notificação enviada!",
-      description: "Verifique a central de notificações do seu celular.",
+      title: 'Teste local disparado',
+      description: 'Este teste verifica apenas a exibição local neste aparelho, não o push com o app fechado.',
     });
-  }, [permission, requestPermission, showSystemNotification, user?.uid, toast]);
+  }, [permission, requestPermission, showSystemNotification, toast]);
 
-  // Listener em tempo real para novas notificações não lidas no Firestore
-  useEffect(() => {
-    if (!user?.uid) return;
-    if (!auth.currentUser || auth.currentUser.isAnonymous || auth.currentUser.uid !== user.uid) return;
+  // Enviar uma notificação de teste REAL via API FCM e exibir resultado honesto
+  const sendTestNotification = useCallback(async (): Promise<SendPushResult | null> => {
+    if (permission !== 'granted') {
+      await requestPermission();
+      return null;
+    }
 
-    const notifPath = `users/${user.uid}/notifications`;
-    const q = query(
-      collection(db, notifPath),
-      where('isRead', '==', false)
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      snapshot.docChanges().forEach((change) => {
-        if (change.type === 'added') {
-          const data = change.doc.data() as AppNotification;
-          const notifId = change.doc.id;
-
-          // Evita disparar alertas repetidos para notificações conhecidas na mesma sessão
-          const sessionKey = `pwa_notified_${notifId}`;
-          if (!sessionStorage.getItem(sessionKey)) {
-            sessionStorage.setItem(sessionKey, 'true');
-
-            // Notifica o usuário no sistema do dispositivo (Capacitor Native ou Web Browser)
-            showSystemNotification(
-              data.title || "Nova notificação 🗺️",
-              data.body || "Você tem uma nova notificação no aplicativo De Casa em Casa.",
-              data.link || "/dashboard/notificacoes"
-            );
-          }
-        }
+    if (!user?.uid) {
+      toast({
+        title: 'Usuário não autenticado',
+        description: 'Entre na sua conta antes de testar o envio push.',
+        variant: 'destructive',
       });
-    }, (err) => {
-      console.warn("Erro no listener de notificações em tempo real:", err);
-    });
+      return null;
+    }
 
-    return () => unsubscribe();
-  }, [user?.uid, showSystemNotification]);
+    setSendingTest(true);
+    try {
+      const result = await sendPushNotification({
+        userId: user.uid,
+        title: 'Teste Push — De Casa em Casa',
+        body: 'Se você recebeu este aviso, o push FCM está funcionando neste dispositivo.',
+        link: '/dashboard/notificacoes',
+        type: 'general',
+        saveNotification: false,
+      });
+
+      if (result.success && result.totalDelivered > 0) {
+        toast({
+          title: 'Push de teste enviado!',
+          description: `Aceito pelo FCM para ${result.totalDelivered} de ${result.totalTokens} dispositivo(s).`,
+        });
+      } else {
+        const failureReason =
+          result.reason ||
+          result.error ||
+          'Nenhum dispositivo recebeu a notificação push.';
+        toast({
+          title: 'Falha no envio do push',
+          description: `${failureReason} (${result.totalDelivered}/${result.totalTokens} entregue(s))`,
+          variant: 'destructive',
+        });
+      }
+
+      return result;
+    } finally {
+      setSendingTest(false);
+    }
+  }, [permission, requestPermission, user?.uid, toast]);
 
   return {
     permission,
     isSupported,
     loadingPermission,
+    sendingTest,
     requestPermission,
     disableNotifications,
     syncWebFcmToken,
     sendTestNotification,
-    showSystemNotification
+    sendLocalTestNotification,
+    showSystemNotification,
   };
 }
-

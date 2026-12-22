@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
-import { doc, onSnapshot, collection, query, orderBy } from "firebase/firestore";
-import { db, auth } from "@/lib/firebase";
-import { signInAnonymously } from "firebase/auth";
-import { Territory, Quadra } from "@/types/types";
-import { LayoutGrid, Map, FileImage, BarChart, UserCheck, Edit2, Loader, ArrowLeft, Navigation } from "lucide-react";
+import { useParams, useSearchParams } from "next/navigation";
+import { auth } from "@/lib/firebase";
+import { Quadra } from "@/types/types";
+import { LayoutGrid, Map, FileImage, BarChart, UserCheck, Edit2, Loader, Navigation, ShieldAlert } from "lucide-react";
 import Link from 'next/link';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -16,15 +14,31 @@ import { GoogleMapEmbed } from "@/components/GoogleMapEmbed";
 import { useToast } from "@/hooks/use-toast";
 import ImagePreviewModal from "@/components/ImagePreviewModal";
 import QuadraListItem from "@/components/QuadraListItem";
+import { resolveApiUrl, storeVisitorSession, visitorFetch, getStoredVisitorSession } from "@/lib/apiClient";
+
+interface VisitorTerritoryData {
+  id: string;
+  number: string | number;
+  name: string;
+  description?: string;
+  mapLink?: string;
+  hasCard?: boolean;
+  cardUrl?: string;
+  stats?: { totalHouses: number; housesDone: number };
+  progress?: number;
+}
 
 export default function VisitorTerritoryPage() {
   const params = useParams();
+  const searchParams = useSearchParams();
   const congregationId = params.congregationId as string;
   const territoryId = params.territoryId as string;
+  const urlToken = searchParams.get('t') || '';
 
-  const [territory, setTerritory] = useState<Territory | null>(null);
+  const [territory, setTerritory] = useState<VisitorTerritoryData | null>(null);
   const [quadras, setQuadras] = useState<Quadra[]>([]);
   const [loading, setLoading] = useState(true);
+  const [accessError, setAccessError] = useState<string | null>(null);
   
   const [visitorName, setVisitorName] = useState("");
   const [isNameModalOpen, setIsNameModalOpen] = useState(false);
@@ -32,6 +46,7 @@ export default function VisitorTerritoryPage() {
   
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [selectedImageUrl, setSelectedImageUrl] = useState<string | null>(null);
+  const [cardPreviewObjectUrl, setCardPreviewObjectUrl] = useState<string | null>(null);
   
   const { toast } = useToast();
 
@@ -43,39 +58,83 @@ export default function VisitorTerritoryPage() {
     const storedName = localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`);
     if (storedName) {
       setVisitorName(storedName);
-    } else {
-      setIsNameModalOpen(true);
     }
   }, [congregationId, territoryId]);
 
   useEffect(() => {
     if (!congregationId || !territoryId) return;
+    let cancelled = false;
+    let createdBlobUrl: string | null = null;
 
-    const territoryRef = doc(db, 'congregations', congregationId, 'territories', territoryId);
-    
-    const unsubTerritory = onSnapshot(territoryRef, (docSnap) => {
-      if (docSnap.exists()) {
-        setTerritory({ id: docSnap.id, ...docSnap.data() } as Territory);
-      } else {
-        setTerritory(null);
+    const initVisitor = async () => {
+      setLoading(true);
+      setAccessError(null);
+      try {
+        // Se chegou com token na URL, troca por sessão escopada assinada
+        if (urlToken) {
+          const sessionRes = await fetch(resolveApiUrl('/api/visitor/session'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ congregationId, territoryId, token: urlToken }),
+          });
+          const sessionData = await sessionRes.json().catch(() => ({}));
+          if (!sessionRes.ok || !sessionData?.sessionToken) {
+            throw new Error(sessionData?.error || 'Link de visitante inválido, expirado ou revogado.');
+          }
+          storeVisitorSession(congregationId, territoryId, sessionData.sessionToken);
+        } else if (!getStoredVisitorSession(congregationId, territoryId)) {
+          // Sem ?t=... e sem sessão existente: link legado bloqueado
+          throw new Error('Este link de visitante está incompleto ou desatualizado. Solicite um novo QR Code atualizado ao responsável.');
+        }
+
+        const terrRes = await visitorFetch(
+          `/api/visitor/territory?congregationId=${encodeURIComponent(congregationId)}&territoryId=${encodeURIComponent(territoryId)}`,
+          congregationId,
+          territoryId
+        );
+        const terrData = await terrRes.json().catch(() => ({}));
+        if (!terrRes.ok || !terrData?.territory) {
+          throw new Error(terrData?.error || 'Acesso negado a este território.');
+        }
+
+        if (cancelled) return;
+        setTerritory(terrData.territory);
+        setQuadras(Array.isArray(terrData.quadras) ? terrData.quadras : []);
+
+        if (!localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`)) {
+          setIsNameModalOpen(true);
+        }
+
+        // Busca imagem do cartão via endpoint autenticado pela sessão do visitante
+        if (terrData.territory.hasCard && terrData.territory.cardUrl) {
+          try {
+            const cardRes = await visitorFetch(terrData.territory.cardUrl, congregationId, territoryId);
+            if (cardRes.ok) {
+              const blob = await cardRes.blob();
+              createdBlobUrl = URL.createObjectURL(blob);
+              if (!cancelled) setCardPreviewObjectUrl(createdBlobUrl);
+            }
+          } catch {
+            // cartão opcional
+          }
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setTerritory(null);
+          setAccessError(err?.message || 'Não foi possível validar o link de visitante.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
-    }, (error) => {
-      console.error("Erro ao carregar território:", error);
-      setLoading(false);
-    });
-
-    const quadrasQuery = query(collection(territoryRef, 'quadras'), orderBy('name', 'asc'));
-    const unsubQuadras = onSnapshot(quadrasQuery, (snapshot) => {
-      const qList = snapshot.docs.map(qDoc => ({ ...qDoc.data(), id: qDoc.id } as Quadra));
-      setQuadras(qList);
-    });
-
-    return () => {
-      unsubTerritory();
-      unsubQuadras();
     };
-  }, [congregationId, territoryId]);
+
+    initVisitor();
+    return () => {
+      cancelled = true;
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
+    };
+  }, [congregationId, territoryId, urlToken]);
 
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,18 +154,21 @@ export default function VisitorTerritoryPage() {
       <div className="min-h-screen flex items-center justify-center bg-background">
         <div className="flex flex-col items-center gap-3">
           <Loader className="h-8 w-8 animate-spin text-primary" />
-          <p className="text-sm text-muted-foreground">Carregando território para visitante...</p>
+          <p className="text-sm text-muted-foreground">Validando acesso de visitante...</p>
         </div>
       </div>
     );
   }
 
-  if (!territory) {
+  if (accessError || !territory) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background p-4">
-        <div className="text-center space-y-4">
-          <h1 className="text-2xl font-bold">Território não encontrado</h1>
-          <p className="text-muted-foreground">O link pode estar incorreto ou o território foi removido.</p>
+      <div className="min-h-screen flex items-center justify-center bg-background p-6">
+        <div className="max-w-md w-full bg-card border border-border rounded-2xl p-8 text-center space-y-4 shadow-md">
+          <ShieldAlert className="h-12 w-12 text-destructive mx-auto" />
+          <h1 className="text-2xl font-bold">Link inválido ou expirado</h1>
+          <p className="text-sm text-muted-foreground leading-relaxed">
+            {accessError || 'Este link de visitante não está mais disponível. Solicite um novo QR Code atualizado.'}
+          </p>
         </div>
       </div>
     );
@@ -168,7 +230,7 @@ export default function VisitorTerritoryPage() {
         </div>
 
         {/* Territory Card Image */}
-        {territory.cardUrl && (
+        {cardPreviewObjectUrl && (
           <div className="bg-card p-6 rounded-lg shadow-md border border-border">
             <h2 className="text-xl font-bold mb-4 flex items-center gap-3">
               <FileImage className="text-primary" />
@@ -176,10 +238,11 @@ export default function VisitorTerritoryPage() {
             </h2>
             <div 
               className="cursor-pointer overflow-hidden rounded-lg border border-border/50 hover:opacity-90 transition-opacity"
-              onClick={() => { setSelectedImageUrl(territory.cardUrl!); setIsPreviewModalOpen(true); }}
+              onClick={() => { setSelectedImageUrl(cardPreviewObjectUrl); setIsPreviewModalOpen(true); }}
             >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img 
-                src={territory.cardUrl} 
+                src={cardPreviewObjectUrl} 
                 alt="Cartão do Mapa" 
                 className="w-full h-auto max-h-[400px] object-contain mx-auto"
               />
@@ -271,4 +334,3 @@ export default function VisitorTerritoryPage() {
     </div>
   );
 }
-

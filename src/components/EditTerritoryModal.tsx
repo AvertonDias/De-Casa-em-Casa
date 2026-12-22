@@ -23,7 +23,7 @@ interface EditTerritoryModalProps {
 
 export default function EditTerritoryModal({ territory, isOpen, onClose, onSave, onReset, onDelete }: EditTerritoryModalProps) {
   const { user } = useUser();
-  const isAdmin = user?.role === 'Administrador';
+  const isAdmin = user?.role === 'Administrador' || user?.role === 'Servo de Territórios';
   
   const [number, setNumber] = useState('');
   const [name, setName] = useState('');

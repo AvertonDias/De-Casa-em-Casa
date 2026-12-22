@@ -12,6 +12,7 @@ import { useToast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 import { logEvent } from '@/lib/audit';
 import { useUser } from '@/contexts/UserContext';
+import { visitorFetch } from '@/lib/apiClient';
 
 interface ReorderCasasModalProps {
   isOpen: boolean;
@@ -22,9 +23,12 @@ interface ReorderCasasModalProps {
   congregationId: string;
   territoryNumber?: string;
   quadraName?: string;
+  isVisitorMode?: boolean;
+  visitorName?: string;
+  onReordered?: () => void;
 }
 
-export function ReorderCasasModal({ isOpen, onClose, casas: initialCasas, territoryId, quadraId, congregationId, territoryNumber, quadraName }: ReorderCasasModalProps) {
+export function ReorderCasasModal({ isOpen, onClose, casas: initialCasas, territoryId, quadraId, congregationId, territoryNumber, quadraName, isVisitorMode = false, visitorName: visitorNameProp, onReordered }: ReorderCasasModalProps) {
   const { user } = useUser();
   const [localCasas, setLocalCasas] = useState<Casa[]>([]);
   const [initialOrderIds, setInitialOrderIds] = useState<string[]>([]);
@@ -63,16 +67,44 @@ export function ReorderCasasModal({ isOpen, onClose, casas: initialCasas, territ
     if (!congregationId || !territoryId || !quadraId) return;
     
     setIsLoading(true);
+    const rawName = visitorNameProp || user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
+    const isVis = isVisitorMode || !user;
+    const actorDisplayName = isVis ? (rawName.includes('(Visitante)') ? rawName : `${rawName} (Visitante)`) : rawName;
+
+    if (isVisitorMode) {
+      try {
+        const res = await visitorFetch('/api/visitor/houses/action', congregationId, territoryId, {
+          method: 'POST',
+          body: JSON.stringify({
+            congregationId,
+            territoryId,
+            quadraId,
+            action: 'reorder',
+            orderedIds: localCasas.map((c) => c.id),
+            visitorName: rawName,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Não foi possível salvar a nova ordem.');
+        }
+        toast({ title: "Sucesso!", description: "A nova ordem das casas foi salva." });
+        onReordered?.();
+        onClose();
+      } catch (err: any) {
+        toast({ title: "Erro", description: err?.message || "Não foi possível salvar a nova ordem.", variant: "destructive" });
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
     const batch = writeBatch(db);
 
     localCasas.forEach((casa, index) => {
       const casaRef = doc(db, 'congregations', congregationId, 'territories', territoryId, 'quadras', quadraId, 'casas', casa.id);
       batch.update(casaRef, { order: index });
     });
-
-    const rawName = user?.name || (typeof localStorage !== 'undefined' ? localStorage.getItem(`visitor_name_${congregationId}_${territoryId}`) || 'Visitante' : 'Visitante');
-    const isVis = !user;
-    const actorDisplayName = isVis ? (rawName.includes('(Visitante)') ? rawName : `${rawName} (Visitante)`) : rawName;
 
     const territoryRef = doc(db, 'congregations', congregationId, 'territories', territoryId);
     const activityHistoryRef = collection(territoryRef, 'activityHistory');
@@ -82,6 +114,7 @@ export function ReorderCasasModal({ isOpen, onClose, casas: initialCasas, territ
       type: 'reorder',
       activityDate: Timestamp.now(),
       description: `Reordenou a sequência de casas na ${quadraName || 'quadra'}.`,
+      userId: user?.uid || '',
       userName: actorDisplayName,
       user: actorDisplayName,
       createdAt: serverTimestamp(),
