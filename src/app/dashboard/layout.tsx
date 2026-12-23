@@ -23,6 +23,7 @@ import { EditProfileModal } from "@/components/EditProfileModal";
 import { InstallPwaModal } from "@/components/InstallPwaModal"; 
 import { ForceLgpdConsentModal } from "@/components/ForceLgpdConsentModal"; 
 import { NotificationPermissionModal } from "@/components/NotificationPermissionModal"; 
+import { ApkUpdateBanner } from "@/components/ApkUpdateBanner"; 
 import { Territory, Notification } from "@/types/types";
 import { format, subDays } from "date-fns";
 import { ptBR } from "date-fns/locale";
@@ -665,6 +666,7 @@ function DashboardLayout({ children }: { children: ReactNode }) {
               
               <main className="flex-1 flex flex-col overflow-y-auto">
                 <div className="flex-1">
+                  <ApkUpdateBanner />
                   {user.status === 'pendente' && (
                     <div className="sticky top-0 z-10 bg-background p-4 md:p-8 pb-0">
                       <PendingApprovalBanner />
