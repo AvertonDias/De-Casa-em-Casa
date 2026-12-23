@@ -10,6 +10,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { usePresence } from '@/hooks/usePresence';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError, type SecurityRuleContext } from '@/firebase/errors';
+import { unregisterPushDevice } from '@/lib/sendPushNotification';
+import { getOrCreateDeviceId } from '@/lib/pushUtils';
 
 const USER_CACHE_KEY = 'decasaemcasa_user_cache';
 
@@ -44,6 +46,17 @@ export function UserProvider({ children }: { children: ReactNode }) {
 
   const logout = async (redirectPath: string = '/') => {
     unsubscribeAll();
+
+    // Desvincula o dispositivo/token push da conta atual enquanto o idToken ainda é válido (best-effort)
+    try {
+      if (typeof window !== 'undefined' && auth.currentUser && !auth.currentUser.isAnonymous) {
+        const deviceId = getOrCreateDeviceId();
+        await unregisterPushDevice({ deviceId, timeoutMs: 2500 });
+      }
+    } catch (e) {
+      console.warn('Falha ao desvincular dispositivo push no logout:', e);
+    }
+
     localStorage.removeItem(USER_CACHE_KEY);
     await signOut(auth).catch(e => console.error("Falha no logout:", e));
     

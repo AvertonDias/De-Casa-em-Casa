@@ -183,3 +183,49 @@ export async function registerPushDevice(
     };
   }
 }
+
+export interface UnregisterPushDeviceOptions {
+  deviceId?: string;
+  token?: string;
+  timeoutMs?: number;
+}
+
+export async function unregisterPushDevice(
+  options: UnregisterPushDeviceOptions
+): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? 2500;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  try {
+    const currentUser = auth.currentUser;
+    if (!currentUser || currentUser.isAnonymous) return false;
+    if (!options.deviceId && !options.token) return false;
+
+    const { baseUrl, missingNativeUrl } = getPushApiBaseUrl();
+    if (missingNativeUrl) return false;
+
+    const idToken = await currentUser.getIdToken();
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = await fetch(`${baseUrl}/api/notifications/devices`, {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        ...(options.deviceId ? { deviceId: options.deviceId } : {}),
+        ...(options.token ? { token: options.token } : {}),
+      }),
+      signal: controller.signal,
+    });
+
+    return res.ok;
+  } catch (err: any) {
+    console.warn('[Push Client] Não foi possível desvincular dispositivo no logout:', err?.message || err);
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

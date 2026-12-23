@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useUser } from '@/contexts/UserContext';
 import { app, db, messaging, auth } from '@/lib/firebase';
-import { doc, updateDoc, serverTimestamp, arrayUnion } from 'firebase/firestore';
+import { doc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { useToast } from '@/hooks/use-toast';
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
@@ -90,31 +90,17 @@ async function persistTokenForCurrentDevice(userId: string, token: string): Prom
   const deviceId = getOrCreateDeviceId();
   const platform = getDevicePlatform();
 
-  // 1. Grava em users/{uid}/devices/{deviceId} + mantém fcmToken/fcmTokens legados (via Admin SDK)
+  // Grava exclusivamente pela rota autenticada do servidor (/api/notifications/devices),
+  // que também desvincula o token de outras contas no mesmo aparelho.
   const apiRes = await registerPushDevice({ deviceId, token: cleanToken, platform });
   if (apiRes.success) {
     return { ok: true };
   }
 
-  // 2. Fallback seguro para os campos legados sem sobrescrever tokens de outros dispositivos
-  try {
-    await updateDoc(doc(db, 'users', userId), {
-      fcmToken: cleanToken,
-      fcmTokens: arrayUnion(cleanToken),
-      pushNotificationsEnabled: true,
-      notificationPromptHandled: true,
-      pushSubscriptionUpdated: serverTimestamp(),
-    });
-    return {
-      ok: true,
-      error: apiRes.error,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      error: apiRes.error || err?.message || 'Falha ao salvar token do dispositivo.',
-    };
-  }
+  return {
+    ok: false,
+    error: apiRes.error || 'Falha ao registrar token do dispositivo no servidor.',
+  };
 }
 
 export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
@@ -368,9 +354,7 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
         if (showToasts) {
           toast({
             title: 'Dispositivo sincronizado!',
-            description: saved.error
-              ? `Token salvo em modo legado (aviso: ${saved.error}).`
-              : 'Seu dispositivo está pronto para receber notificações push.',
+            description: 'Seu dispositivo está pronto para receber notificações push.',
           });
         }
         return fcmToken;
