@@ -6,8 +6,7 @@ const config: CapacitorConfig = {
   webDir: 'out',
   server: {
     url: 'https://de-casa-em-casa.vercel.app',
-    androidScheme: 'https',
-    allowNavigation: ['*']
+    androidScheme: 'https'
   },
   plugins: {
     PushNotifications: {

@@ -1,6 +1,10 @@
 package com.decasaemcasa.app;
 
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.webkit.DownloadListener;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Logger;
 import com.getcapacitor.Plugin;
@@ -54,6 +58,35 @@ public class MainActivity extends BridgeActivity {
         }
 
         super.load();
+
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().setDownloadListener(new DownloadListener() {
+                @Override
+                public void onDownloadStart(
+                    String url,
+                    String userAgent,
+                    String contentDisposition,
+                    String mimetype,
+                    long contentLength
+                ) {
+                    if (url == null || url.isEmpty()) {
+                        return;
+                    }
+                    Uri uri = Uri.parse(url);
+                    String scheme = uri.getScheme();
+                    if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
+                        return;
+                    }
+                    try {
+                        Intent downloadIntent = new Intent(Intent.ACTION_VIEW, uri);
+                        downloadIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(downloadIntent);
+                    } catch (ActivityNotFoundException ex) {
+                        Logger.warn("Nenhum aplicativo disponível para abrir o download: " + ex.getMessage());
+                    }
+                }
+            });
+        }
     }
 
     private boolean isNativeFirebaseReady() {

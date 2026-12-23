@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.5'
+        default: '1.0.6'
         type: string
   push:
     tags:
@@ -176,5 +176,5 @@ jobs:
             echo "Criando Release $TAG com $APK_FILE..."
             gh release create "$TAG" "$APK_FILE" \
               --title "De Casa em Casa v${APP_VERSION}" \
-              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o login com Google no aplicativo Android garantindo build limpo e SHA-1 correta na assinatura do APK.\n- Adiciona validação automática da SHA-1 do certificado diretamente no APK gerado antes da publicação.'
+              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o botão "Baixar atualização" no aviso de nova versão do APK para abrir o download no navegador externo e oferecer fallback de copiar/compartilhar o link em APKs mais antigos.\n- Remove allowNavigation curinga e adiciona DownloadListener no WebView Android para garantir downloads e links externos.\n- Mantém build limpo e validação automática da SHA-1 do APK gerado antes da publicação.'
           fi

@@ -1,10 +1,37 @@
 // Referência do bundle web e fallback seguro caso App.getInfo() falhe;
 // NÃO representa necessariamente a versão realmente instalada no APK (quando server.url é remoto).
-export const APK_CURRENT_VERSION = '1.0.5';
+export const APK_CURRENT_VERSION = '1.0.6';
+
+export const GITHUB_REPO_SLUG = 'AvertonDias/De-Casa-em-Casa';
+export const APK_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
 
 export function normalizeVersionTag(tag?: string | null): string {
   if (!tag) return '';
   return String(tag).trim().replace(/^v/i, '');
+}
+
+/**
+ * Monta o nome exato do asset publicado por .github/workflows/android-apk.yml.
+ */
+export function getApkAssetFileName(version: string): string {
+  const clean = normalizeVersionTag(version);
+  return `de-casa-em-casa-v${clean}.apk`;
+}
+
+/**
+ * Monta a URL direta de download do APK para a versão informada.
+ */
+export function getApkDownloadUrl(version: string): string {
+  const clean = normalizeVersionTag(version);
+  return `https://github.com/${GITHUB_REPO_SLUG}/releases/download/v${clean}/${getApkAssetFileName(clean)}`;
+}
+
+/**
+ * URL da página da Release no GitHub (fallback secundário).
+ */
+export function getReleasePageUrl(version: string): string {
+  const clean = normalizeVersionTag(version);
+  return `https://github.com/${GITHUB_REPO_SLUG}/releases/tag/v${clean}`;
 }
 
 /**
