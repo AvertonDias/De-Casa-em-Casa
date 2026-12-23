@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.4'
+        default: '1.0.5'
         type: string
   push:
     tags:
@@ -124,7 +124,24 @@ jobs:
 
       - name: Compilar APK Debug
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: gradle :app:clean assembleDebug --no-daemon
+
+      - name: Validar SHA-1 do APK gerado
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::APK gerado não encontrado em $APK_SOURCE"
+            exit 1
+          fi
+          EXPECTED_SHA1="AA:91:86:93:19:AE:54:07:17:8F:7D:F1:D3:F4:4D:15:29:D4:D5:2D"
+          APK_CERT_INFO=$(keytool -printcert -jarfile "$APK_SOURCE")
+          echo "$APK_CERT_INFO"
+          APK_SHA1=$(printf '%s\n' "$APK_CERT_INFO" | awk -F'SHA1:' '/SHA1:/{gsub(/[[:space:]]/, "", $2); print toupper($2); exit}')
+          echo "SHA-1 do APK gerado: $APK_SHA1"
+          if [ -z "$APK_SHA1" ] || [ "$APK_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "::error::SHA-1 do APK divergente! Esperado: $EXPECTED_SHA1 | Encontrado: ${APK_SHA1:-vazio}. Abortando publicação."
+            exit 1
+          fi
 
       - name: Copiar APK para a raiz
         env:
@@ -159,5 +176,5 @@ jobs:
             echo "Criando Release $TAG com $APK_FILE..."
             gh release create "$TAG" "$APK_FILE" \
               --title "De Casa em Casa v${APP_VERSION}" \
-              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o aviso de atualização do APK para comparar com a versão realmente instalada no aparelho (@capacitor/app).\n- Exibe o aviso de atualização logo ao abrir o aplicativo Android (inclusive antes do login), sem afetar o site/PWA.\n- Mantém trava de assinatura do APK para preservar a SHA-1 configurada no Firebase.'
+              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o login com Google no aplicativo Android garantindo build limpo e SHA-1 correta na assinatura do APK.\n- Adiciona validação automática da SHA-1 do certificado diretamente no APK gerado antes da publicação.'
           fi

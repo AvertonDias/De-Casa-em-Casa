@@ -1,6 +1,6 @@
 // Referência do bundle web e fallback seguro caso App.getInfo() falhe;
 // NÃO representa necessariamente a versão realmente instalada no APK (quando server.url é remoto).
-export const APK_CURRENT_VERSION = '1.0.4';
+export const APK_CURRENT_VERSION = '1.0.5';
 
 export function normalizeVersionTag(tag?: string | null): string {
   if (!tag) return '';
