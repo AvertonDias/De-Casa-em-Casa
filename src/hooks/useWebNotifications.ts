@@ -683,25 +683,6 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
     }
   }, [user?.uid, toast]);
 
-  // Teste local explícito (não chama a API nem simula entrega push)
-  const sendLocalTestNotification = useCallback(() => {
-    if (permission !== 'granted') {
-      void requestPermission();
-      return;
-    }
-
-    showSystemNotification(
-      'Teste local — De Casa em Casa',
-      'Este alerta foi exibido localmente neste dispositivo (não passou pelo servidor FCM).',
-      '/dashboard/notificacoes'
-    );
-
-    toast({
-      title: 'Teste local disparado',
-      description: 'Este teste verifica apenas a exibição local neste aparelho, não o push com o app fechado.',
-    });
-  }, [permission, requestPermission, showSystemNotification, toast]);
-
   // Enviar uma notificação de teste REAL via API FCM e exibir resultado honesto
   const sendTestNotification = useCallback(async (): Promise<SendPushResult | null> => {
     if (permission !== 'granted') {
@@ -779,7 +760,6 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
     disableNotifications,
     syncWebFcmToken,
     sendTestNotification,
-    sendLocalTestNotification,
     showSystemNotification,
   };
 }

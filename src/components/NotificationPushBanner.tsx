@@ -55,7 +55,6 @@ export function NotificationPushBanner() {
     disableNotifications,
     syncWebFcmToken,
     sendTestNotification,
-    sendLocalTestNotification,
   } = useWebNotifications();
 
   const [showInstructions, setShowInstructions] = useState(false);
@@ -269,15 +268,6 @@ E-mail: ${user?.email || 'N/A'}
                   <Send className="w-3.5 h-3.5" />
                 )}
                 {sendingTest ? 'Enviando...' : 'Enviar Teste'}
-              </Button>
-              <Button
-                onClick={sendLocalTestNotification}
-                variant="ghost"
-                size="sm"
-                className="flex-1 sm:flex-initial gap-2 text-xs text-muted-foreground"
-                title="Exibe apenas um alerta local neste aparelho, sem enviar pelo servidor FCM"
-              >
-                Teste local
               </Button>
               <Button 
                 onClick={disableNotifications} 
