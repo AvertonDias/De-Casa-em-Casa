@@ -3,7 +3,6 @@
 
 import { useState, useEffect, useRef } from "react";
 import { app } from "@/lib/firebase";
-import { getFunctions, httpsCallable } from 'firebase/functions';
 import { useUser } from "@/contexts/UserContext"; 
 import { Territory } from "@/types/types";
 import { X, AlertCircle, FileImage, Loader, HelpCircle } from 'lucide-react';

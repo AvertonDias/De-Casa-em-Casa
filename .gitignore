@@ -39,3 +39,11 @@ firebase-debug.log
 .env.development.local
 .env.test.local
 .env.production.local
+
+# Build/compile caches & temp artifacts
+/node-compile-cache/
+/node-jiti/
+*.hm
+commit.tar.gz
+*.bak
+

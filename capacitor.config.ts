@@ -5,6 +5,7 @@ const config: CapacitorConfig = {
   appName: 'De Casa em Casa',
   webDir: 'out',
   server: {
+    url: 'https://de-casa-em-casa.vercel.app',
     androidScheme: 'https',
     allowNavigation: ['*']
   },

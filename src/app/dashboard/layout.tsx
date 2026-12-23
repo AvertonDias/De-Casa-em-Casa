@@ -2,10 +2,9 @@
 import { useEffect, useState, useMemo, type ReactNode, useCallback } from "react";
 import Link from 'next/link';
 import { usePathname } from "next/navigation";
-import { auth, db, functions } from "@/lib/firebase"; 
+import { auth, db } from "@/lib/firebase"; 
 import { useUser } from '@/contexts/UserContext';
 import { doc, collection, query, where, onSnapshot, writeBatch, getDoc, Timestamp, setDoc, deleteDoc, getDocs, addDoc, serverTimestamp } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import { logEvent } from "@/lib/audit";
 import { sendPushNotification } from "@/lib/sendPushNotification";
 import { authedFetch } from "@/lib/apiClient";
