@@ -97,17 +97,19 @@ export function NotificationPushBanner() {
 
     if (nativePlatform) {
       let nativePermission: string = permission;
-      try {
-        const permStatus = await PushNotifications.checkPermissions();
-        if (permStatus.receive === 'granted') {
-          nativePermission = 'granted';
-        } else if (permStatus.receive === 'denied') {
-          nativePermission = 'denied';
-        } else {
-          nativePermission = 'default';
+      if (Capacitor.isPluginAvailable('PushNotifications')) {
+        try {
+          const permStatus = await PushNotifications.checkPermissions();
+          if (permStatus.receive === 'granted') {
+            nativePermission = 'granted';
+          } else if (permStatus.receive === 'denied') {
+            nativePermission = 'denied';
+          } else {
+            nativePermission = 'default';
+          }
+        } catch {
+          // mantém permissão atual do hook
         }
-      } catch {
-        // mantém permissão atual do hook
       }
 
       let nativeDeviceRegistered = hasFcmToken;
@@ -228,7 +230,13 @@ export function NotificationPushBanner() {
     setSyncingToken(true);
     if (Capacitor.isNativePlatform()) {
       try {
-        if (permission !== 'granted') {
+        if (!Capacitor.isPluginAvailable('PushNotifications')) {
+          toast({
+            title: 'Push nativo indisponível neste APK',
+            description: 'Adicione o google-services.json no build Android para registrar este aparelho.',
+            variant: 'destructive',
+          });
+        } else if (permission !== 'granted') {
           await requestPermission();
         } else {
           await PushNotifications.register();

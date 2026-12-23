@@ -1,0 +1,148 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão do APK (sem o prefixo v)'
+        required: true
+        default: '1.0.2'
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    name: Gerar e Publicar APK Android
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Definir versão do APK
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            RAW_VERSION="$REF_NAME"
+          else
+            RAW_VERSION="$INPUT_VERSION"
+          fi
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          if [ -z "$CLEAN_VERSION" ]; then
+            echo "::error::Versão do APK inválida ou vazia."
+            exit 1
+          fi
+          echo "version=$CLEAN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Versão definida: $CLEAN_VERSION"
+
+      - name: Verificar google-services.json
+        run: |
+          if [ ! -f "android/app/google-services.json" ]; then
+            echo "::error::Arquivo android/app/google-services.json não encontrado. Baixe o arquivo oficial do Firebase Console (projeto appterritorios-e5bb5, app com.decasaemcasa.app) e salve em android/app/google-services.json."
+            exit 1
+          fi
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Configurar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Preservar debug.keystore no cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Garantir debug.keystore e exibir SHA-1
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            echo "Gerando ~/.android/debug.keystore..."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          else
+            echo "Reutilizando ~/.android/debug.keystore restaurado do cache."
+          fi
+          echo "=== Certificado de assinatura (cadastre a SHA-1 no Firebase Console) ==="
+          keytool -list -v \
+            -keystore ~/.android/debug.keystore \
+            -alias androiddebugkey \
+            -storepass android \
+            -keypass android
+
+      - name: Instalar dependências Node
+        run: |
+          if ! npm ci --legacy-peer-deps; then
+            echo "package-lock.json dessincronizado com package.json; executando npm install --legacy-peer-deps..."
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Sincronizar Capacitor Android
+        run: |
+          mkdir -p android/app/src/main/assets
+          npx cap sync android
+
+      - name: Compilar APK Debug
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Copiar APK para a raiz
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::APK gerado não encontrado em $APK_SOURCE"
+            exit 1
+          fi
+          cp "$APK_SOURCE" "de-casa-em-casa-v${APP_VERSION}.apk"
+          ls -lh "de-casa-em-casa-v${APP_VERSION}.apk"
+
+      - name: Publicar APK como Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: de-casa-em-casa-v${{ steps.version.outputs.version }}
+          path: de-casa-em-casa-v${{ steps.version.outputs.version }}.apk
+          if-no-files-found: error
+
+      - name: Criar ou atualizar Release v${{ steps.version.outputs.version }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v${APP_VERSION}"
+          APK_FILE="de-casa-em-casa-v${APP_VERSION}.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG já existe. Atualizando asset $APK_FILE..."
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            echo "Criando Release $TAG com $APK_FILE..."
+            gh release create "$TAG" "$APK_FILE" \
+              --title "De Casa em Casa v${APP_VERSION}" \
+              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o fechamento inesperado ao abrir o aplicativo na v1.0.1.\n- Adiciona ícone monocromático oficial de notificação do app.\n- Ajusta o cron de verificação de territórios atrasados para às 9h.'
+          fi

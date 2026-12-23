@@ -27,6 +27,14 @@ function isNativeCancelError(error: unknown): boolean {
  */
 export async function signInWithGoogle(): Promise<UserCredential> {
   if (Capacitor.isNativePlatform()) {
+    if (!Capacitor.isPluginAvailable('FirebaseAuthentication')) {
+      const unavailableErr = new Error(
+        'Login com Google indisponível neste aplicativo (configuração Android do Firebase ausente). Entre com e-mail e senha.'
+      ) as Error & { code: string };
+      unavailableErr.code = 'auth/native-plugin-unavailable';
+      throw unavailableErr;
+    }
+
     try {
       const result = await FirebaseAuthentication.signInWithGoogle();
       const idToken = result?.credential?.idToken;
@@ -49,6 +57,23 @@ export async function signInWithGoogle(): Promise<UserCredential> {
         cancelErr.code = 'auth/popup-closed-by-user';
         throw cancelErr;
       }
+
+      const rawErr = error as { code?: string; message?: string } | null;
+      const errText = `${rawErr?.code ?? ''} ${rawErr?.message ?? ''}`.toLowerCase();
+      if (
+        rawErr?.code === 'UNIMPLEMENTED' ||
+        errText.includes('not implemented') ||
+        errText.includes('default_web_client_id') ||
+        errText.includes('will_be_overridden') ||
+        errText.includes('firebaseapp is not initialized')
+      ) {
+        const configErr = new Error(
+          'Login com Google indisponível neste aplicativo (configuração Android do Firebase ausente). Entre com e-mail e senha.'
+        ) as Error & { code: string };
+        configErr.code = 'auth/native-config-missing';
+        throw configErr;
+      }
+
       throw error;
     }
   }

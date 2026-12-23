@@ -1,4 +1,4 @@
-export const APK_CURRENT_VERSION = '1.0.1';
+export const APK_CURRENT_VERSION = '1.0.2';
 
 export function normalizeVersionTag(tag?: string | null): string {
   if (!tag) return '';

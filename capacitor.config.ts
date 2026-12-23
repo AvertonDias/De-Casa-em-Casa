@@ -13,6 +13,9 @@ const config: CapacitorConfig = {
     PushNotifications: {
       presentationOptions: ["badge", "sound", "alert"],
     },
+    LocalNotifications: {
+      smallIcon: "ic_stat",
+    },
     FirebaseAuthentication: {
       skipNativeAuth: true,
       providers: ["google.com"],

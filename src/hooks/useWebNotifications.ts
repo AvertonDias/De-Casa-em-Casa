@@ -48,19 +48,21 @@ function markTagAsSeen(tag?: string): boolean {
 async function ensureAndroidHighImportanceChannel(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
 
-  try {
-    await PushNotifications.createChannel({
-      id: PUSH_ANDROID_CHANNEL_ID,
-      name: PUSH_ANDROID_CHANNEL_NAME,
-      description: 'Notificações urgentes de designações e atrasos de território.',
-      importance: 5,
-      visibility: 1,
-      sound: 'default',
-      vibration: true,
-      lights: true,
-    });
-  } catch (err) {
-    console.warn('[Capacitor Push] Não foi possível criar canal PushNotifications:', err);
+  if (Capacitor.isPluginAvailable('PushNotifications')) {
+    try {
+      await PushNotifications.createChannel({
+        id: PUSH_ANDROID_CHANNEL_ID,
+        name: PUSH_ANDROID_CHANNEL_NAME,
+        description: 'Notificações urgentes de designações e atrasos de território.',
+        importance: 5,
+        visibility: 1,
+        sound: 'default',
+        vibration: true,
+        lights: true,
+      });
+    } catch (err) {
+      console.warn('[Capacitor Push] Não foi possível criar canal PushNotifications:', err);
+    }
   }
 
   try {
@@ -131,25 +133,32 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
 
     if (Capacitor.isNativePlatform()) {
       setIsSupported(true);
-      PushNotifications.checkPermissions()
-        .then((status) => {
-          if (status.receive === 'granted') {
-            setPermission('granted');
-          } else if (status.receive === 'denied') {
-            setPermission('denied');
-          } else {
-            setPermission('default');
-          }
-        })
-        .catch(() => {
-          LocalNotifications.checkPermissions()
-            .then((localStatus) => {
-              if (localStatus.display === 'granted') setPermission('granted');
-              else if (localStatus.display === 'denied') setPermission('denied');
-              else setPermission('default');
-            })
-            .catch(() => setPermission('default'));
-        });
+      const checkLocalPermissions = () =>
+        LocalNotifications.checkPermissions()
+          .then((localStatus) => {
+            if (localStatus.display === 'granted') setPermission('granted');
+            else if (localStatus.display === 'denied') setPermission('denied');
+            else setPermission('default');
+          })
+          .catch(() => setPermission('default'));
+
+      if (Capacitor.isPluginAvailable('PushNotifications')) {
+        PushNotifications.checkPermissions()
+          .then((status) => {
+            if (status.receive === 'granted') {
+              setPermission('granted');
+            } else if (status.receive === 'denied') {
+              setPermission('denied');
+            } else {
+              setPermission('default');
+            }
+          })
+          .catch(() => {
+            void checkLocalPermissions();
+          });
+      } else {
+        void checkLocalPermissions();
+      }
     } else if ('Notification' in window) {
       setIsSupported(true);
       setPermission(Notification.permission as NotificationPermissionState);
@@ -414,6 +423,20 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
       await ensureAndroidHighImportanceChannel();
 
       try {
+        const localActionHandle = await LocalNotifications.addListener(
+          'localNotificationActionPerformed',
+          (action) => {
+            const extra = (action.notification?.extra || {}) as Record<string, string>;
+            const targetUrl = normalizeRelativeLink(extra.url || extra.link);
+            router.push(targetUrl);
+          }
+        );
+        handles.push(localActionHandle);
+
+        if (!Capacitor.isPluginAvailable('PushNotifications')) {
+          return;
+        }
+
         const regHandle = await PushNotifications.addListener('registration', async (token: Token) => {
           if (!token?.value) return;
           const saved = await persistTokenForCurrentDevice(currentUid, token.value);
@@ -464,16 +487,6 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
           }
         );
         handles.push(actionHandle);
-
-        const localActionHandle = await LocalNotifications.addListener(
-          'localNotificationActionPerformed',
-          (action) => {
-            const extra = (action.notification?.extra || {}) as Record<string, string>;
-            const targetUrl = normalizeRelativeLink(extra.url || extra.link);
-            router.push(targetUrl);
-          }
-        );
-        handles.push(localActionHandle);
 
         // No app nativo: se já concedida, reaproveita o registro a cada abertura;
         // se ainda não concedida e não houver recusa local, pede automaticamente na primeira abertura pós-login.
@@ -601,6 +614,16 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
     try {
       if (Capacitor.isNativePlatform()) {
         await ensureAndroidHighImportanceChannel();
+        if (!Capacitor.isPluginAvailable('PushNotifications')) {
+          const localOnlyPerm = await LocalNotifications.requestPermissions().catch(() => ({ display: 'prompt' as const }));
+          setPermission(localOnlyPerm.display === 'granted' ? 'granted' : 'denied');
+          toast({
+            title: 'Push nativo indisponível neste APK',
+            description: 'As notificações remotas exigem a configuração do Firebase no build Android.',
+            variant: 'destructive',
+          });
+          return false;
+        }
         const pushPerm = await PushNotifications.requestPermissions();
         const localPerm = await LocalNotifications.requestPermissions().catch(() => ({ display: 'prompt' as const }));
 
