@@ -71,6 +71,8 @@ export default function TerritoryAssignmentPanel() {
     url: string;
     assigneeName: string;
     territoryLabel: string;
+    territoryNumber?: string;
+    mode?: 'assigned' | 'overdue';
   } | null>(null);
 
 
@@ -243,6 +245,8 @@ export default function TerritoryAssignmentPanel() {
                 url: whatsappUrl,
                 assigneeName: assignedUser.name,
                 territoryLabel,
+                territoryNumber: currentTerritory?.number,
+                mode: 'assigned',
             });
         }
 
@@ -387,32 +391,99 @@ export default function TerritoryAssignmentPanel() {
   };
   
   const handleNotifyOverdue = async (territory: Territory) => {
-    if (!territory.assignment) return;
-    if (congregation?.whatsappEnabled === false) {
-        toast({ title: "WhatsApp Desativado", variant: "destructive" });
-        return;
+    if (!territory.assignment || !currentUser?.congregationId) return;
+
+    const assignedUserId = territory.assignment.uid;
+    const assignedUser = users.find(u => u.uid === assignedUserId);
+    const assigneeName = assignedUser?.name || territory.assignment.name || 'Publicador';
+    const territoryLabel = `${territory.number} - ${territory.name}`;
+    const isCustomAssignee = !assignedUserId || assignedUserId.startsWith('custom_');
+
+    let appNotificationSent = false;
+
+    if (!isCustomAssignee) {
+      try {
+        const dueDateFormatted = territory.assignment.dueDate?.toDate
+          ? format(territory.assignment.dueDate.toDate(), 'dd/MM/yyyy')
+          : '';
+        const notifTitle = 'Território Atrasado! ⏰';
+        const notifBody = dueDateFormatted
+          ? `O prazo de devolução do território "${territoryLabel}" venceu em ${dueDateFormatted}. Por favor, atualize ou devolva no aplicativo.`
+          : `O território "${territoryLabel}" está com a devolução atrasada. Por favor, atualize ou devolva no aplicativo.`;
+        const notifLink = '/dashboard/meus-territorios';
+
+        const userNotifRef = collection(db, `users/${assignedUserId}/notifications`);
+        const notifDocRef = await addDoc(userNotifRef, {
+          title: notifTitle,
+          body: notifBody,
+          link: notifLink,
+          type: 'territory_overdue',
+          territoryId: territory.id,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+
+        void sendPushNotification({
+          userId: assignedUserId,
+          title: notifTitle,
+          body: notifBody,
+          link: notifLink,
+          type: 'territory_overdue',
+          notifId: notifDocRef.id,
+        }).then((pushResult) => {
+          if (!pushResult.success) {
+            console.warn("Push de atraso não entregue:", pushResult.reason || pushResult.error);
+          }
+        });
+
+        appNotificationSent = true;
+
+        logEvent(
+          currentUser.congregationId,
+          currentUser.uid,
+          currentUser.name,
+          'OVERDUE_NOTIFIED',
+          `Enviou notificação de atraso do território ${territory.number} para ${assigneeName} no aplicativo.`,
+          { territoryId: territory.id }
+        );
+
+        toast({
+          title: "Notificação enviada!",
+          description: `Aviso de atraso enviado no aplicativo para ${assigneeName}.`,
+        });
+      } catch (notifErr) {
+        console.warn("Não foi possível enviar notificação de atraso:", notifErr);
+        toast({
+          title: "Erro ao notificar",
+          description: "Não foi possível enviar a notificação no aplicativo.",
+          variant: "destructive",
+        });
+      }
     }
-    const assignedUser = users.find(u => u.uid === territory.assignment!.uid);
-    if (!assignedUser || !assignedUser.whatsapp) {
+
+    if (congregation?.whatsappEnabled !== false && assignedUser?.whatsapp && !isCustomAssignee) {
+      const link = `${window.location.origin}/dashboard/meus-territorios`;
+      const defaultTemplate = "Olá, *[Nome do Publicador]*! Este é um lembrete de que o território *[Território]* está com a devolução atrasada. A notificação já chegou no aplicativo. Por favor, atualize ou devolva o quanto antes: [Link]";
+      const legacyDefaultTemplate = "Olá, este é um lembrete de que o território *[Território]* está com a devolução atrasada. Por favor, atualize o quanto antes. Acesse o app: [Link]";
+      const savedTemplate = congregation?.whatsappTemplates?.overdueReminder?.trim();
+      const template = !savedTemplate || savedTemplate === legacyDefaultTemplate ? defaultTemplate : savedTemplate;
+      const message = template
+        .replace(/\[Território\]/g, territoryLabel)
+        .replace(/\[Nome do Publicador\]/g, assigneeName)
+        .replace(/\[Link\]/g, link);
+
+      const whatsappNumber = assignedUser.whatsapp.replace(/\D/g, '');
+      const whatsappUrl = `https://wa.me/55${whatsappNumber}?text=${encodeURIComponent(message)}`;
+      setWhatsappPrompt({
+        url: whatsappUrl,
+        assigneeName,
+        territoryLabel,
+        territoryNumber: territory.number,
+        mode: 'overdue',
+      });
+    } else if (!appNotificationSent && isCustomAssignee) {
       toast({ title: "Usuário sem WhatsApp", variant: "destructive" });
-      return;
     }
-
-    const link = `${window.location.origin}/dashboard/meus-territorios`;
-    const defaultTemplate = "Olá, este é um lembrete de que o território *[Território]* está com a devolução atrasada. Por favor, atualize o quanto antes. Acesse o app: [Link]";
-    const template = congregation?.whatsappTemplates?.overdueReminder || defaultTemplate;
-    const message = template.replace(/\[Território\]/g, territory.name).replace(/\[Nome do Publicador\]/g, assignedUser.name).replace(/\[Link\]/g, link);
-
-    const whatsappNumber = assignedUser.whatsapp.replace(/\D/g, '');
-    window.open(`https://wa.me/55${whatsappNumber}?text=${encodeURIComponent(message)}`, '_blank');
-    
-    logEvent(
-        currentUser!.congregationId!,
-        currentUser!.uid,
-        currentUser!.name,
-        'OVERDUE_NOTIFIED',
-        `Cobrou a devolução do território ${territory.number} de ${assignedUser.name} via WhatsApp.`
-    );
   };
   
   const filteredTerritories = territories.filter(t => {
@@ -564,13 +635,24 @@ export default function TerritoryAssignmentPanel() {
         onConfirm={() => {
           if (whatsappPrompt?.url) {
             window.open(whatsappPrompt.url, '_blank');
+            if (whatsappPrompt.mode === 'overdue' && currentUser?.congregationId) {
+              logEvent(
+                currentUser.congregationId,
+                currentUser.uid,
+                currentUser.name,
+                'OVERDUE_NOTIFIED',
+                `Cobrou a devolução do território ${whatsappPrompt.territoryNumber || whatsappPrompt.territoryLabel} de ${whatsappPrompt.assigneeName} via WhatsApp.`
+              );
+            }
           }
           setWhatsappPrompt(null);
         }}
         title="Quer avisar também pelo WhatsApp?"
         message={
           whatsappPrompt
-            ? `O território ${whatsappPrompt.territoryLabel} foi designado para ${whatsappPrompt.assigneeName} e a notificação já foi enviada no aplicativo.`
+            ? whatsappPrompt.mode === 'overdue'
+              ? `A notificação de atraso do território ${whatsappPrompt.territoryLabel} já foi enviada no aplicativo para ${whatsappPrompt.assigneeName}.`
+              : `O território ${whatsappPrompt.territoryLabel} foi designado para ${whatsappPrompt.assigneeName} e a notificação já foi enviada no aplicativo.`
             : ''
         }
         confirmText="Sim"
