@@ -160,21 +160,30 @@ export default function UniversalLoginPage() {
         }
 
     } catch (error: any) {
-      console.warn("Retorno de Google Login:", error.code || error);
+      const rawCode = error?.code ? String(error.code) : '';
+      const rawMessage = typeof error?.message === 'string' ? error.message : '';
+      const numericMatch = rawMessage.match(/\b(\d+)\b/);
+      const displayCode = rawCode || (numericMatch ? numericMatch[1] : 'desconhecido');
+
+      console.warn('Retorno de Google Login:', {
+        code: rawCode || null,
+        message: rawMessage || null,
+      });
+
       setGoogleLoading(false);
-      if (error.code === 'auth/account-exists-with-different-credential') {
-        setError("Este e-mail já possui uma conta com senha. Tente digitar sua senha acima.");
-      } else if (error.code === 'auth/popup-blocked') {
-        setError("O pop-up de login foi bloqueado pelo seu navegador. Por favor, libere pop-ups para este site.");
-      } else if (error.code === 'auth/unauthorized-domain') {
+      if (error?.code === 'auth/account-exists-with-different-credential') {
+        setError(`Este e-mail já possui uma conta com senha (código: ${displayCode}). Tente digitar sua senha acima.`);
+      } else if (error?.code === 'auth/popup-blocked') {
+        setError(`O pop-up de login foi bloqueado pelo seu navegador (código: ${displayCode}). Por favor, libere pop-ups para este site.`);
+      } else if (error?.code === 'auth/unauthorized-domain') {
         const hostname = typeof window !== 'undefined' ? window.location.hostname : '';
         setUnauthorizedDomain(hostname);
         setError("unauthorized-domain-error");
-      } else if (error.code === 'permission-denied' || error.message?.includes('permission-denied')) {
+      } else if (error?.code === 'permission-denied' || rawMessage.includes('permission-denied')) {
         await signOut(auth).catch(() => {});
         setError("E-mail não cadastrado. Por favor, solicite seu acesso primeiro.");
-      } else if (error.code !== 'auth/popup-closed-by-user') {
-        setError("E-mail não cadastrado ou falha de autenticação. Por favor, solicite seu acesso.");
+      } else if (error?.code !== 'auth/popup-closed-by-user') {
+        setError(`Não foi possível concluir o login com o Google (código: ${displayCode}). Tente novamente ou entre com e-mail e senha.`);
       }
     }
   };

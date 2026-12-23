@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.2'
+        default: '1.0.3'
         type: string
   push:
     tags:
@@ -92,6 +92,17 @@ jobs:
             -alias androiddebugkey \
             -storepass android \
             -keypass android
+          EXPECTED_SHA1="AA:91:86:93:19:AE:54:07:17:8F:7D:F1:D3:F4:4D:15:29:D4:D5:2D"
+          ACTUAL_SHA1=$(keytool -list -v \
+            -keystore ~/.android/debug.keystore \
+            -alias androiddebugkey \
+            -storepass android \
+            -keypass android | awk -F'SHA1:' '/SHA1:/{gsub(/[[:space:]]/, "", $2); print toupper($2); exit}')
+          echo "SHA-1 validado: $ACTUAL_SHA1"
+          if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "::error::SHA-1 do debug.keystore divergente! Esperado: $EXPECTED_SHA1 | Encontrado: $ACTUAL_SHA1. Falhando para evitar quebra silenciosa do login Google."
+            exit 1
+          fi
 
       - name: Instalar dependências Node
         run: |
@@ -148,5 +159,5 @@ jobs:
             echo "Criando Release $TAG com $APK_FILE..."
             gh release create "$TAG" "$APK_FILE" \
               --title "De Casa em Casa v${APP_VERSION}" \
-              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o fechamento inesperado ao abrir o aplicativo na v1.0.1.\n- Adiciona ícone monocromático oficial de notificação do app.\n- Ajusta o cron de verificação de territórios atrasados para às 9h.'
+              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o login com Google no aplicativo Android (credencial com accessToken e exibição do código de erro).\n- Atualiza os ícones do PWA, favicon e barra de instalação com o novo desenho sem texto.\n- Mantém trava de assinatura do APK para preservar a SHA-1 configurada no Firebase.'
           fi

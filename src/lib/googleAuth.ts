@@ -38,8 +38,9 @@ export async function signInWithGoogle(): Promise<UserCredential> {
     try {
       const result = await FirebaseAuthentication.signInWithGoogle();
       const idToken = result?.credential?.idToken;
+      const accessToken = result?.credential?.accessToken;
 
-      if (!idToken) {
+      if (!idToken && !accessToken) {
         const err = new Error(
           'Não foi possível obter o token de autenticação do Google.'
         ) as Error & { code: string };
@@ -47,7 +48,7 @@ export async function signInWithGoogle(): Promise<UserCredential> {
         throw err;
       }
 
-      const credential = GoogleAuthProvider.credential(idToken);
+      const credential = GoogleAuthProvider.credential(idToken ?? null, accessToken ?? null);
       return await signInWithCredential(auth, credential);
     } catch (error) {
       if (isNativeCancelError(error)) {
