@@ -105,11 +105,14 @@ jobs:
           mkdir -p android/app/src/main/assets
           npx cap sync android
 
+      - name: Configurar Gradle 8.2.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.2.1'
+
       - name: Compilar APK Debug
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
 
       - name: Copiar APK para a raiz
         env:
