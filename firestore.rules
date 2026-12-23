@@ -22,7 +22,11 @@ service cloud.firestore {
     // contas ativas legadas (e-mail/senha) ainda não verificadas.
     function isNonAnonymous() {
       return isSignedIn()
-        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+        && (
+          !('firebase' in request.auth.token)
+          || !(request.auth.token.firebase is map)
+          || request.auth.token.firebase.get('sign_in_provider', '') != 'anonymous'
+        );
     }
 
     function userDocPath() {
@@ -93,7 +97,7 @@ service cloud.firestore {
 
     function isValidEmailMatch(emailValue) {
       return emailValue is string
-        && request.auth.token.email != null
+        && request.auth.token.get('email', null) != null
         && emailValue.lower() == request.auth.token.email.lower();
     }
 
@@ -323,6 +327,20 @@ service cloud.firestore {
               'lastWorkedAt',
               'lastWorkedTimestamp',
               'workLogs'
+            ])
+          )
+          || (
+            // Autodevolução restrita: membro ativo só pode devolver território designado a ele mesmo
+            isActiveMember(congId)
+            && resource.data.get('assignment', null) is map
+            && resource.data.assignment.get('uid', '') == request.auth.uid
+            && request.resource.data.status == 'disponivel'
+            && !('assignment' in request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status',
+              'assignment',
+              'assignmentHistory',
+              'lastUpdate'
             ])
           );
 

@@ -8,7 +8,11 @@ service firebase.storage {
     // =========================================================================
     function isNonAnonymous() {
       return request.auth != null
-        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+        && (
+          !('firebase' in request.auth.token)
+          || !(request.auth.token.firebase is map)
+          || request.auth.token.firebase.get('sign_in_provider', '') != 'anonymous'
+        );
     }
 
     function userDoc() {

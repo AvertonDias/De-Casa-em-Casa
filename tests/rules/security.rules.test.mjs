@@ -21,6 +21,8 @@ import {
   getDocs,
   query,
   where,
+  deleteField,
+  arrayUnion,
 } from 'firebase/firestore';
 import { ref as storageRef, getBytes, uploadString, deleteObject } from 'firebase/storage';
 import { ref as dbRef, get as dbGet, set as dbSet } from 'firebase/database';
@@ -133,6 +135,34 @@ async function seedBaseData() {
     });
     await setDoc(doc(fdb, `resetTokens/rt_1`), { token: 'x' });
     await setDoc(doc(fdb, `loginAttempts/test@test.local`), { attempts: 3 });
+
+    // Notificações e território designado para testes de regressão dos caminhos reais
+    await setDoc(doc(fdb, `users/pub_a/notifications/n_unread`), {
+      title: 'Nova designação',
+      type: 'territory_assigned',
+      isRead: false,
+      createdAt: new Date(),
+    });
+    await setDoc(doc(fdb, `congregations/${CONG_A}/territories/terr_a_owned`), {
+      number: '2',
+      name: 'Vila Nova',
+      type: 'urban',
+      status: 'designado',
+      assignment: { uid: 'pub_a', name: 'pub_a' },
+      assignmentHistory: [],
+      stats: { totalHouses: 1, housesDone: 0 },
+      progress: 0,
+    });
+    await setDoc(doc(fdb, `congregations/${CONG_A}/territories/terr_a_other`), {
+      number: '3',
+      name: 'Jardim Sul',
+      type: 'urban',
+      status: 'designado',
+      assignment: { uid: 'dirigente_a', name: 'dirigente_a' },
+      assignmentHistory: [],
+      stats: { totalHouses: 1, housesDone: 0 },
+      progress: 0,
+    });
 
     // Storage seed
     const s = ctx.storage();
@@ -357,5 +387,60 @@ describe('Regras de Segurança — De Casa em Casa', () => {
     await assertFails(dbSet(dbRef(pubA, 'status/admin_b'), { state: 'offline', last_changed: Date.now() }));
     await assertFails(dbGet(dbRef(pubA, 'status/admin_b')));
     await assertSucceeds(dbGet(dbRef(pubA, 'status/pub_a')));
+  });
+
+  it('permite listeners reais (perfil, congregação, notificações e queries de territórios) inclusive sem claim firebase.sign_in_provider', async () => {
+    const noProviderCtx = testEnv.authenticatedContext('pub_a', { email: 'pub_a@test.local' });
+    const fdb = noProviderCtx.firestore();
+
+    await assertSucceeds(getDoc(doc(fdb, 'users/pub_a')));
+    await assertSucceeds(getDoc(doc(fdb, `congregations/${CONG_A}`)));
+    await assertFails(getDocs(query(collection(fdb, 'congregations'), where('number', '==', '99999'))));
+
+    // Query de notificações não lidas e limpeza (delete) do próprio usuário
+    await assertSucceeds(getDocs(query(
+      collection(fdb, 'users/pub_a/notifications'),
+      where('isRead', '==', false),
+      where('type', 'in', ['territory_assigned', 'territory_overdue', 'announcement', 'territory_returned', 'territory_available'])
+    )));
+    await assertSucceeds(updateDoc(doc(fdb, 'users/pub_a/notifications/n_unread'), { isRead: true }));
+    await assertSucceeds(deleteDoc(doc(fdb, 'users/pub_a/notifications/n_unread')));
+
+    // Queries de territórios (urbanos, vencidos e meus territórios)
+    await assertSucceeds(getDocs(query(
+      collection(fdb, `congregations/${CONG_A}/territories`),
+      where('type', 'in', ['urban', null, ''])
+    )));
+    await assertSucceeds(getDocs(query(
+      collection(fdb, `congregations/${CONG_A}/territories`),
+      where('status', '==', 'designado'),
+      where('assignment.uid', '==', 'pub_a')
+    )));
+
+    // Admin continua sem poder listar congregations no cliente
+    const adminFdb = userCtx('admin_a', 'admin_a@test.local').firestore();
+    await assertFails(getDocs(query(collection(adminFdb, 'congregations'), where('number', '==', '99999'))));
+    await assertSucceeds(getDocs(query(
+      collection(adminFdb, `congregations/${CONG_A}/territories`),
+      where('status', '==', 'designado')
+    )));
+  });
+
+  it('permite autodevolução apenas do próprio território designado e bloqueia devolução de território alheio', async () => {
+    const pubFdb = userCtx('pub_a', 'pub_a@test.local').firestore();
+
+    // Próprio território -> PERMITIDO
+    await assertSucceeds(updateDoc(doc(pubFdb, `congregations/${CONG_A}/territories/terr_a_owned`), {
+      status: 'disponivel',
+      assignment: deleteField(),
+      assignmentHistory: arrayUnion({ uid: 'pub_a', name: 'pub_a', isCompletion: true }),
+    }));
+
+    // Território de outra pessoa -> BLOQUEADO
+    await assertFails(updateDoc(doc(pubFdb, `congregations/${CONG_A}/territories/terr_a_other`), {
+      status: 'disponivel',
+      assignment: deleteField(),
+      assignmentHistory: arrayUnion({ uid: 'dirigente_a', name: 'dirigente_a', isCompletion: true }),
+    }));
   });
 });

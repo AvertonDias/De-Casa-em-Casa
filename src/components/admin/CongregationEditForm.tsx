@@ -2,8 +2,9 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useUser } from '@/contexts/UserContext';
-import { doc, getDoc, updateDoc, query, collection, where, getDocs } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { lookupCongregationByNumber } from '@/lib/apiClient';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Edit, MessageSquare, RotateCcw, CalendarClock } from 'lucide-react';
@@ -106,10 +107,8 @@ export default function CongregationEditForm({ onSaveSuccess, onDirtyChange }: C
         const cleanOriginalNumber = (originalData.number || '').trim();
 
         if (cleanNumber && cleanNumber !== cleanOriginalNumber) {
-          const congQuery = query(collection(db, "congregations"), where("number", "==", cleanNumber));
-          const congSnap = await getDocs(congQuery);
-          const otherDocs = congSnap.docs.filter(d => d.id !== user.congregationId);
-          if (otherDocs.length > 0) {
+          const lookup = await lookupCongregationByNumber(cleanNumber);
+          if (lookup.exists && lookup.congregationId !== user.congregationId) {
             const msg = "Este número de congregação já está em uso por outra congregação.";
             setError(msg);
             toast({
