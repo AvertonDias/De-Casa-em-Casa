@@ -26,8 +26,14 @@ import {
   Cpu
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { Capacitor } from '@capacitor/core';
+import { PushNotifications } from '@capacitor/push-notifications';
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+import { db } from '@/lib/firebase';
+import { getOrCreateDeviceId } from '@/lib/pushUtils';
 
 interface DiagnosticResult {
+  isNative: boolean;
   swRegistered: boolean;
   swScriptUrl: string;
   swState: string;
@@ -35,6 +41,7 @@ interface DiagnosticResult {
   permission: string;
   pushSupported: boolean;
   isPwa: boolean;
+  nativeDeviceRegistered: boolean;
   hasFcmToken: boolean;
   fcmTokenValue: string;
   fcmTokensCount: number;
@@ -57,6 +64,7 @@ export function NotificationPushBanner() {
     sendTestNotification,
   } = useWebNotifications();
 
+  const [isNative, setIsNative] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [showDiagnostic, setShowDiagnostic] = useState(false);
   const [syncingToken, setSyncingToken] = useState(false);
@@ -64,8 +72,86 @@ export function NotificationPushBanner() {
   const [copiedReport, setCopiedReport] = useState(false);
   const [diagnosticData, setDiagnosticData] = useState<DiagnosticResult | null>(null);
 
+  useEffect(() => {
+    setIsNative(Capacitor.isNativePlatform());
+  }, []);
+
   const runDiagnostic = useCallback(async () => {
     setRunningDiagnostic(true);
+
+    const nativePlatform = typeof window !== 'undefined' && Capacitor.isNativePlatform();
+    let hasFcmToken = Boolean(user?.fcmToken) || (Array.isArray(user?.fcmTokens) && user.fcmTokens.length > 0);
+    let fcmTokensCount = Array.isArray(user?.fcmTokens) ? user.fcmTokens.length : (user?.fcmToken ? 1 : 0);
+
+    let lastSync = 'Nunca';
+    if (user?.pushSubscriptionUpdated) {
+      try {
+        const updatedDate = user.pushSubscriptionUpdated.toDate ? user.pushSubscriptionUpdated.toDate() : new Date(user.pushSubscriptionUpdated);
+        lastSync = updatedDate.toLocaleString('pt-BR');
+      } catch {
+        lastSync = 'Recente';
+      }
+    }
+
+    const userAgent = typeof window !== 'undefined' ? navigator.userAgent : 'Desconhecido';
+
+    if (nativePlatform) {
+      let nativePermission: string = permission;
+      try {
+        const permStatus = await PushNotifications.checkPermissions();
+        if (permStatus.receive === 'granted') {
+          nativePermission = 'granted';
+        } else if (permStatus.receive === 'denied') {
+          nativePermission = 'denied';
+        } else {
+          nativePermission = 'default';
+        }
+      } catch {
+        // mantém permissão atual do hook
+      }
+
+      let nativeDeviceRegistered = hasFcmToken;
+      if (user?.uid) {
+        try {
+          const currentDeviceId = getOrCreateDeviceId();
+          const [currentDeviceSnap, devicesSnap] = await Promise.all([
+            getDoc(doc(db, 'users', user.uid, 'devices', currentDeviceId)),
+            getDocs(collection(db, 'users', user.uid, 'devices')),
+          ]);
+
+          const deviceToken = currentDeviceSnap.exists() ? currentDeviceSnap.data()?.token : null;
+          if (typeof deviceToken === 'string' && deviceToken.trim().length > 10) {
+            nativeDeviceRegistered = true;
+            hasFcmToken = true;
+          }
+          if (devicesSnap.size > fcmTokensCount) {
+            fcmTokensCount = devicesSnap.size;
+          }
+        } catch (err) {
+          console.warn('Erro ao consultar dispositivos nativos no diagnóstico:', err);
+        }
+      }
+
+      setDiagnosticData({
+        isNative: true,
+        swRegistered: false,
+        swScriptUrl: '',
+        swState: '',
+        swCount: 0,
+        permission: nativePermission,
+        pushSupported: true,
+        isPwa: false,
+        nativeDeviceRegistered,
+        hasFcmToken,
+        fcmTokenValue: '',
+        fcmTokensCount,
+        lastSync,
+        vapidConfigured: true,
+        userAgent,
+      });
+      setRunningDiagnostic(false);
+      return;
+    }
 
     let swRegistered = false;
     let swScriptUrl = 'Nenhum Service Worker registrado';
@@ -99,23 +185,10 @@ export function NotificationPushBanner() {
       (navigator as any).standalone === true
     );
 
-    const hasFcmToken = Boolean(user?.fcmToken) || (Array.isArray(user?.fcmTokens) && user.fcmTokens.length > 0);
-    const fcmTokensCount = Array.isArray(user?.fcmTokens) ? user.fcmTokens.length : (user?.fcmToken ? 1 : 0);
-
-    let lastSync = 'Nunca';
-    if (user?.pushSubscriptionUpdated) {
-      try {
-        const updatedDate = user.pushSubscriptionUpdated.toDate ? user.pushSubscriptionUpdated.toDate() : new Date(user.pushSubscriptionUpdated);
-        lastSync = updatedDate.toLocaleString('pt-BR');
-      } catch {
-        lastSync = 'Recente';
-      }
-    }
-
     const vapidConfigured = Boolean(process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim());
-    const userAgent = typeof window !== 'undefined' ? navigator.userAgent : 'Desconhecido';
 
     const result: DiagnosticResult = {
+      isNative: false,
       swRegistered,
       swScriptUrl,
       swState,
@@ -123,6 +196,7 @@ export function NotificationPushBanner() {
       permission: currentPermission,
       pushSupported,
       isPwa,
+      nativeDeviceRegistered: hasFcmToken,
       hasFcmToken,
       fcmTokenValue: '',
       fcmTokensCount,
@@ -133,7 +207,7 @@ export function NotificationPushBanner() {
 
     setDiagnosticData(result);
     setRunningDiagnostic(false);
-  }, [user]);
+  }, [user, permission]);
 
   // Executa o diagnóstico automaticamente quando o painel de diagnóstico é aberto
   useEffect(() => {
@@ -152,16 +226,60 @@ export function NotificationPushBanner() {
   const handleSyncToken = async () => {
     if (!user?.uid) return;
     setSyncingToken(true);
+    if (Capacitor.isNativePlatform()) {
+      try {
+        if (permission !== 'granted') {
+          await requestPermission();
+        } else {
+          await PushNotifications.register();
+          toast({
+            title: 'Aparelho sincronizado!',
+            description: 'Registro de notificações do Android atualizado.',
+          });
+        }
+      } catch {
+        toast({
+          title: 'Erro ao sincronizar aparelho',
+          description: 'Não foi possível atualizar o registro no Android agora.',
+          variant: 'destructive',
+        });
+      } finally {
+        setSyncingToken(false);
+        setTimeout(() => {
+          void runDiagnostic();
+        }, 700);
+      }
+      return;
+    }
+
     await syncWebFcmToken(user.uid, true);
     setSyncingToken(false);
     // Re-executa diagnóstico para atualizar status
     runDiagnostic();
   };
 
+  const formatNativePermissionLabel = (perm: string) => {
+    if (perm === 'granted') return 'Concedida';
+    if (perm === 'denied') return 'Negada';
+    return 'Pendente';
+  };
+
   const copyDiagnosticReport = () => {
     if (!diagnosticData) return;
 
-    const report = `=== DIAGNÓSTICO PUSH DE CASA EM CASA ===
+    const report = diagnosticData.isNative
+      ? `=== DIAGNÓSTICO DE NOTIFICAÇÕES (ANDROID) ===
+Data/Hora: ${new Date().toLocaleString('pt-BR')}
+Usuário ID: ${user?.uid || 'Não autenticado'}
+E-mail: ${user?.email || 'N/A'}
+
+[1] Permissão Android: ${formatNativePermissionLabel(diagnosticData.permission)}
+[2] Aparelho Registrado: ${diagnosticData.nativeDeviceRegistered ? 'SIM' : 'NÃO'}
+[3] Token FCM: ${diagnosticData.hasFcmToken ? 'Válido' : 'Ausente'}
+[4] Dispositivos: ${diagnosticData.fcmTokensCount}
+    Última Sincronização: ${diagnosticData.lastSync}
+===============================================`
+      : `=== DIAGNÓSTICO PUSH DE CASA EM CASA ===
 Data/Hora: ${new Date().toLocaleString('pt-BR')}
 Usuário ID: ${user?.uid || 'Não autenticado'}
 E-mail: ${user?.email || 'N/A'}
@@ -209,7 +327,9 @@ E-mail: ${user?.email || 'N/A'}
 
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="font-bold text-base leading-none">Notificações Push no Navegador / PWA</h3>
+              <h3 className="font-bold text-base leading-none">
+                {isNative ? 'Notificações no Aplicativo' : 'Notificações Push no Navegador / PWA'}
+              </h3>
               {isSystemActive ? (
                 <>
                   <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 hover:bg-emerald-500/20">
@@ -223,7 +343,7 @@ E-mail: ${user?.email || 'N/A'}
                 </>
               ) : permission === 'denied' ? (
                 <Badge variant="destructive" className="gap-1">
-                  <BellOff className="w-3 h-3" /> Bloqueadas no Navegador
+                  <BellOff className="w-3 h-3" /> {isNative ? 'Bloqueadas no Android' : 'Bloqueadas no Navegador'}
                 </Badge>
               ) : (
                 <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-400 bg-amber-500/10 gap-1">
@@ -332,11 +452,18 @@ E-mail: ${user?.email || 'N/A'}
           <p className="font-semibold text-foreground flex items-center gap-1.5">
             <HelpCircle className="w-4 h-4 text-primary" /> Como liberar notificações bloqueadas no seu dispositivo:
           </p>
-          <ul className="list-disc pl-5 space-y-1">
-            <li><strong className="text-foreground">Google Chrome / Android:</strong> Toque no ícone de cadeado ou configurações <span className="font-mono">🔒</span> do lado da URL, acesse <span className="font-semibold">"Configurações do site"</span> e altere Notificações para <span className="font-semibold">"Permitir"</span>.</li>
-            <li><strong className="text-foreground">iPhone / Safari iOS:</strong> Certifique-se de ter adicionado o aplicativo à <span className="font-semibold">"Tela de Início" (PWA)</span> e em <span className="font-semibold">Ajustes &gt; Notificações &gt; De Casa em Casa</span> permita os alertas.</li>
-            <li><strong className="text-foreground">Computador (Chrome/Edge/Firefox):</strong> Clique no ícone de cadeado ao lado do endereço web e mude a permissão de Notificações para <span className="font-semibold">Permitir</span>. Em seguida, recarregue a página.</li>
-          </ul>
+          {isNative ? (
+            <ul className="list-disc pl-5 space-y-1">
+              <li><strong className="text-foreground">Android:</strong> Abra as <span className="font-semibold">Configurações do celular &gt; Aplicativos &gt; De Casa em Casa &gt; Notificações</span> e ative a opção para permitir notificações.</li>
+              <li>Depois, volte ao aplicativo e toque em <span className="font-semibold">Ativar Notificações</span> ou reabra o app.</li>
+            </ul>
+          ) : (
+            <ul className="list-disc pl-5 space-y-1">
+              <li><strong className="text-foreground">Google Chrome / Android:</strong> Toque no ícone de cadeado ou configurações <span className="font-mono">🔒</span> do lado da URL, acesse <span className="font-semibold">"Configurações do site"</span> e altere Notificações para <span className="font-semibold">"Permitir"</span>.</li>
+              <li><strong className="text-foreground">iPhone / Safari iOS:</strong> Certifique-se de ter adicionado o aplicativo à <span className="font-semibold">"Tela de Início" (PWA)</span> e em <span className="font-semibold">Ajustes &gt; Notificações &gt; De Casa em Casa</span> permita os alertas.</li>
+              <li><strong className="text-foreground">Computador (Chrome/Edge/Firefox):</strong> Clique no ícone de cadeado ao lado do endereço web e mude a permissão de Notificações para <span className="font-semibold">Permitir</span>. Em seguida, recarregue a página.</li>
+            </ul>
+          )}
         </div>
       )}
 
@@ -347,10 +474,12 @@ E-mail: ${user?.email || 'N/A'}
             <div>
               <h4 className="font-bold text-sm flex items-center gap-2 text-foreground">
                 <Activity className="w-4 h-4 text-primary" />
-                Painel de Diagnóstico do Sistema Push FCM
+                {isNative ? 'Painel de Diagnóstico (Android)' : 'Painel de Diagnóstico do Sistema Push FCM'}
               </h4>
               <p className="text-xs text-muted-foreground">
-                Verificação técnica em tempo real do Service Worker, permissões do navegador e tokens de notificação.
+                {isNative
+                  ? 'Verificação em tempo real da permissão do Android, registro do aparelho e token de notificação.'
+                  : 'Verificação técnica em tempo real do Service Worker, permissões do navegador e tokens de notificação.'}
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -382,119 +511,203 @@ E-mail: ${user?.email || 'N/A'}
           </div>
 
           {diagnosticData ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              
-              {/* Card 1: Service Worker */}
-              <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-primary" /> Service Worker
-                  </span>
-                  {diagnosticData.swRegistered ? (
-                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
-                      <CheckCircle2 className="w-3 h-3" /> Registrado
-                    </Badge>
-                  ) : (
-                    <Badge variant="destructive" className="gap-1 text-[10px]">
-                      <XCircle className="w-3 h-3" /> Ausente
-                    </Badge>
-                  )}
+            diagnosticData.isNative ? (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                {/* Card Nativo 1: Permissão Android */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-primary" /> Permissão Android
+                    </span>
+                    {diagnosticData.permission === 'granted' ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Concedida
+                      </Badge>
+                    ) : diagnosticData.permission === 'denied' ? (
+                      <Badge variant="destructive" className="gap-1 text-[10px]">
+                        <XCircle className="w-3 h-3" /> Negada
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
+                        <AlertCircle className="w-3 h-3" /> Pendente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p><strong className="text-foreground">Permissão Android:</strong> {formatNativePermissionLabel(diagnosticData.permission)}</p>
+                    <p><strong className="text-foreground">Plataforma:</strong> Aplicativo Nativo</p>
+                  </div>
                 </div>
-                <div className="space-y-1 text-muted-foreground">
-                  <p><strong className="text-foreground">Arquivo:</strong> <code className="bg-muted px-1 py-0.5 rounded text-[11px] font-mono">{diagnosticData.swScriptUrl}</code></p>
-                  <p><strong className="text-foreground">Estado:</strong> {diagnosticData.swState}</p>
-                  <p><strong className="text-foreground">Registros ativos:</strong> {diagnosticData.swCount}</p>
+
+                {/* Card Nativo 2: Aparelho Registrado & Dispositivos */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-primary" /> Aparelho Registrado
+                    </span>
+                    {diagnosticData.nativeDeviceRegistered ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Sim
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
+                        <AlertCircle className="w-3 h-3" /> Não
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p><strong className="text-foreground">Aparelho registrado:</strong> {diagnosticData.nativeDeviceRegistered ? 'Sim' : 'Não'}</p>
+                    <p><strong className="text-foreground">Dispositivos:</strong> {diagnosticData.fcmTokensCount}</p>
+                    <p><strong className="text-foreground">Última Sync:</strong> {diagnosticData.lastSync}</p>
+                  </div>
+                </div>
+
+                {/* Card Nativo 3: Token Válido */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5 text-primary" /> Token Push
+                    </span>
+                    {diagnosticData.hasFcmToken ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Válido
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
+                        <AlertCircle className="w-3 h-3" /> Ausente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p className="truncate"><strong className="text-foreground">Token:</strong> {diagnosticData.hasFcmToken ? 'Válido (oculto por segurança)' : 'Ausente'}</p>
+                    <Button 
+                      onClick={handleSyncToken} 
+                      disabled={syncingToken} 
+                      size="sm" 
+                      variant="secondary"
+                      className="w-full text-[11px] h-7 mt-2 gap-1"
+                    >
+                      {syncingToken ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                      Sincronizar Aparelho Agora
+                    </Button>
+                  </div>
                 </div>
               </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                
+                {/* Card 1: Service Worker */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Cpu className="w-3.5 h-3.5 text-primary" /> Service Worker
+                    </span>
+                    {diagnosticData.swRegistered ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Registrado
+                      </Badge>
+                    ) : (
+                      <Badge variant="destructive" className="gap-1 text-[10px]">
+                        <XCircle className="w-3 h-3" /> Ausente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p><strong className="text-foreground">Arquivo:</strong> <code className="bg-muted px-1 py-0.5 rounded text-[11px] font-mono">{diagnosticData.swScriptUrl}</code></p>
+                    <p><strong className="text-foreground">Estado:</strong> {diagnosticData.swState}</p>
+                    <p><strong className="text-foreground">Registros ativos:</strong> {diagnosticData.swCount}</p>
+                  </div>
+                </div>
 
-              {/* Card 2: Permissão do Navegador */}
-              <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-primary" /> Permissão Push
-                  </span>
-                  {diagnosticData.permission === 'granted' ? (
-                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
-                      <CheckCircle2 className="w-3 h-3" /> Concedida
-                    </Badge>
-                  ) : diagnosticData.permission === 'denied' ? (
-                    <Badge variant="destructive" className="gap-1 text-[10px]">
-                      <XCircle className="w-3 h-3" /> Bloqueada
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
-                      <AlertCircle className="w-3 h-3" /> Pendente
-                    </Badge>
-                  )}
+                {/* Card 2: Permissão do Navegador */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-primary" /> Permissão Push
+                    </span>
+                    {diagnosticData.permission === 'granted' ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Concedida
+                      </Badge>
+                    ) : diagnosticData.permission === 'denied' ? (
+                      <Badge variant="destructive" className="gap-1 text-[10px]">
+                        <XCircle className="w-3 h-3" /> Bloqueada
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
+                        <AlertCircle className="w-3 h-3" /> Pendente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p><strong className="text-foreground">Notificações Web:</strong> {diagnosticData.permission}</p>
+                    <p><strong className="text-foreground">Push API:</strong> {diagnosticData.pushSupported ? 'Suportada' : 'Não suportada'}</p>
+                    <p><strong className="text-foreground">Modo PWA:</strong> {diagnosticData.isPwa ? 'Tela de Início (App)' : 'Navegador'}</p>
+                  </div>
                 </div>
-                <div className="space-y-1 text-muted-foreground">
-                  <p><strong className="text-foreground">Notificações Web:</strong> {diagnosticData.permission}</p>
-                  <p><strong className="text-foreground">Push API:</strong> {diagnosticData.pushSupported ? 'Suportada' : 'Não suportada'}</p>
-                  <p><strong className="text-foreground">Modo PWA:</strong> {diagnosticData.isPwa ? 'Tela de Início (App)' : 'Navegador'}</p>
+
+                {/* Card 3: Token FCM no Firestore */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5 text-primary" /> Token FCM (Push)
+                    </span>
+                    {diagnosticData.hasFcmToken ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> Válido
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
+                        <AlertCircle className="w-3 h-3" /> Ausente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p className="truncate"><strong className="text-foreground">Token:</strong> {diagnosticData.hasFcmToken ? 'Registrado (oculto por segurança)' : 'Nenhum'}</p>
+                    <p><strong className="text-foreground">Dispositivos:</strong> {diagnosticData.fcmTokensCount}</p>
+                    <p><strong className="text-foreground">Última Sync:</strong> {diagnosticData.lastSync}</p>
+                  </div>
                 </div>
+
+                {/* Card 4: Status do Servidor FCM & Vercel */}
+                <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-primary" /> Servidor / Vercel
+                    </span>
+                    {diagnosticData.vapidConfigured ? (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
+                        <CheckCircle2 className="w-3 h-3" /> VAPID OK
+                      </Badge>
+                    ) : (
+                      <Badge variant="destructive" className="gap-1 text-[10px]">
+                        <XCircle className="w-3 h-3" /> VAPID Ausente
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="space-y-1 text-muted-foreground">
+                    <p>
+                      <strong className="text-foreground">Chave VAPID:</strong>{' '}
+                      {diagnosticData.vapidConfigured
+                        ? 'Configurada'
+                        : 'Ausente (defina NEXT_PUBLIC_FIREBASE_VAPID_KEY)'}
+                    </p>
+                    <p><strong className="text-foreground">Servidor Push:</strong> API / Vercel Cron</p>
+                    <Button 
+                      onClick={handleSyncToken} 
+                      disabled={syncingToken} 
+                      size="sm" 
+                      variant="secondary"
+                      className="w-full text-[11px] h-7 mt-1 gap-1"
+                    >
+                      {syncingToken ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                      Sincronizar Token Agora
+                    </Button>
+                  </div>
+                </div>
+
               </div>
-
-              {/* Card 3: Token FCM no Firestore */}
-              <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Terminal className="w-3.5 h-3.5 text-primary" /> Token FCM (Push)
-                  </span>
-                  {diagnosticData.hasFcmToken ? (
-                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
-                      <CheckCircle2 className="w-3 h-3" /> Válido
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10 gap-1 text-[10px]">
-                      <AlertCircle className="w-3 h-3" /> Ausente
-                    </Badge>
-                  )}
-                </div>
-                <div className="space-y-1 text-muted-foreground">
-                  <p className="truncate"><strong className="text-foreground">Token:</strong> {diagnosticData.hasFcmToken ? 'Registrado (oculto por segurança)' : 'Nenhum'}</p>
-                  <p><strong className="text-foreground">Dispositivos:</strong> {diagnosticData.fcmTokensCount}</p>
-                  <p><strong className="text-foreground">Última Sync:</strong> {diagnosticData.lastSync}</p>
-                </div>
-              </div>
-
-              {/* Card 4: Status do Servidor FCM & Vercel */}
-              <div className="bg-background p-3.5 rounded-lg border space-y-2 shadow-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-muted-foreground flex items-center gap-1.5">
-                    <Smartphone className="w-3.5 h-3.5 text-primary" /> Servidor / Vercel
-                  </span>
-                  {diagnosticData.vapidConfigured ? (
-                    <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 gap-1 text-[10px]">
-                      <CheckCircle2 className="w-3 h-3" /> VAPID OK
-                    </Badge>
-                  ) : (
-                    <Badge variant="destructive" className="gap-1 text-[10px]">
-                      <XCircle className="w-3 h-3" /> VAPID Ausente
-                    </Badge>
-                  )}
-                </div>
-                <div className="space-y-1 text-muted-foreground">
-                  <p>
-                    <strong className="text-foreground">Chave VAPID:</strong>{' '}
-                    {diagnosticData.vapidConfigured
-                      ? 'Configurada'
-                      : 'Ausente (defina NEXT_PUBLIC_FIREBASE_VAPID_KEY)'}
-                  </p>
-                  <p><strong className="text-foreground">Servidor Push:</strong> API / Vercel Cron</p>
-                  <Button 
-                    onClick={handleSyncToken} 
-                    disabled={syncingToken} 
-                    size="sm" 
-                    variant="secondary"
-                    className="w-full text-[11px] h-7 mt-1 gap-1"
-                  >
-                    {syncingToken ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
-                    Sincronizar Token Agora
-                  </Button>
-                </div>
-              </div>
-
-            </div>
+            )
           ) : (
             <div className="flex items-center justify-center p-6 text-muted-foreground gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-primary" /> Carregando informações de diagnóstico...

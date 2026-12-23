@@ -31,6 +31,8 @@ export interface UseWebNotificationsOptions {
 }
 
 const seenForegroundTags = new Set<string>();
+const NATIVE_PUSH_DENIED_STORAGE_KEY = 'de_casa_em_casa_native_notif_denied_v1';
+let nativeAutoPromptInFlight = false;
 
 function markTagAsSeen(tag?: string): boolean {
   if (!tag) return false;
@@ -473,11 +475,50 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
         );
         handles.push(localActionHandle);
 
-        // Registra o push a cada abertura do aplicativo quando a permissão já está concedida
+        // No app nativo: se já concedida, reaproveita o registro a cada abertura;
+        // se ainda não concedida e não houver recusa local, pede automaticamente na primeira abertura pós-login.
         if (!cancelled) {
           const permStatus = await PushNotifications.checkPermissions();
           if (permStatus.receive === 'granted') {
+            if (typeof window !== 'undefined') {
+              localStorage.removeItem(NATIVE_PUSH_DENIED_STORAGE_KEY);
+            }
+            setPermission('granted');
             await PushNotifications.register();
+          } else {
+            const hasDeniedLocally =
+              typeof window !== 'undefined' &&
+              localStorage.getItem(NATIVE_PUSH_DENIED_STORAGE_KEY) === 'true';
+
+            if (hasDeniedLocally) {
+              setPermission(permStatus.receive === 'denied' ? 'denied' : 'default');
+            } else if (!nativeAutoPromptInFlight) {
+              nativeAutoPromptInFlight = true;
+              try {
+                const requested = await PushNotifications.requestPermissions();
+                if (!cancelled) {
+                  if (requested.receive === 'granted') {
+                    if (typeof window !== 'undefined') {
+                      localStorage.removeItem(NATIVE_PUSH_DENIED_STORAGE_KEY);
+                    }
+                    setPermission('granted');
+                    await PushNotifications.register();
+                    await updateDoc(doc(db, 'users', currentUid), {
+                      pushNotificationsEnabled: true,
+                      notificationPromptHandled: true,
+                      pushSubscriptionUpdated: serverTimestamp(),
+                    }).catch(console.warn);
+                  } else {
+                    if (typeof window !== 'undefined') {
+                      localStorage.setItem(NATIVE_PUSH_DENIED_STORAGE_KEY, 'true');
+                    }
+                    setPermission(requested.receive === 'denied' ? 'denied' : 'default');
+                  }
+                }
+              } finally {
+                nativeAutoPromptInFlight = false;
+              }
+            }
           }
         }
       } catch (err: any) {
@@ -564,6 +605,9 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
         const localPerm = await LocalNotifications.requestPermissions().catch(() => ({ display: 'prompt' as const }));
 
         if (pushPerm.receive === 'granted') {
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem(NATIVE_PUSH_DENIED_STORAGE_KEY);
+          }
           setPermission('granted');
           await PushNotifications.register();
 
@@ -580,6 +624,10 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
             description: 'Você receberá alertas mesmo com o aplicativo fechado.',
           });
           return true;
+        }
+
+        if (typeof window !== 'undefined') {
+          localStorage.setItem(NATIVE_PUSH_DENIED_STORAGE_KEY, 'true');
         }
 
         if (localPerm.display === 'granted') {

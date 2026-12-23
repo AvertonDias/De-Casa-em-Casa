@@ -67,6 +67,11 @@ export default function TerritoryAssignmentPanel() {
   
   const [isConfirmDeleteOpen, setIsConfirmDeleteOpen] = useState(false);
   const [logToDelete, setLogToDelete] = useState<{territoryId: string, log: AssignmentHistoryLog} | null>(null);
+  const [whatsappPrompt, setWhatsappPrompt] = useState<{
+    url: string;
+    assigneeName: string;
+    territoryLabel: string;
+  } | null>(null);
 
 
   useEffect(() => {
@@ -216,23 +221,30 @@ export default function TerritoryAssignmentPanel() {
             }
         }
         
+        toast({ title: "Sucesso!", description: "Atribuição salva." });
+
         const userForWhatsapp = users.find(u => u.uid === assignedUser.uid);
         if (congregation?.whatsappEnabled !== false && userForWhatsapp?.whatsapp && !assignedUser.uid.startsWith('custom_')) {
             const formattedDueDate = format(dueDateObj.toDate(), 'dd/MM/yyyy');
             const link = `${window.location.origin}/dashboard/meus-territorios`;
-            const defaultTemplate = "Olá, o território *[Território]* foi designado para você! Devolva até [Data de Devolução]. Acesse o app para ver os detalhes: [Link]";
-            const template = congregation?.whatsappTemplates?.assignment || defaultTemplate;
+            const territoryLabel = `${currentTerritory?.number} - ${currentTerritory?.name}`;
+            const defaultTemplate = "Olá! O território *[Território]* foi designado para você! Devolva até [Data de Devolução]. A notificação já chegou no aplicativo. Acesse para ver os detalhes: [Link]";
+            const legacyDefaultTemplate = "Olá, o território *[Território]* foi designado para você! Devolva até [Data de Devolução]. Acesse o app para ver os detalhes: [Link]";
+            const savedTemplate = congregation?.whatsappTemplates?.assignment?.trim();
+            const template = !savedTemplate || savedTemplate === legacyDefaultTemplate ? defaultTemplate : savedTemplate;
             const message = template
-                .replace(/\[Território\]/g, `${currentTerritory?.number} - ${currentTerritory?.name}`)
+                .replace(/\[Território\]/g, territoryLabel)
                 .replace(/\[Data de Devolução\]/g, formattedDueDate)
                 .replace(/\[Link\]/g, link);
 
             const whatsappNumber = userForWhatsapp.whatsapp.replace(/\D/g, '');
             const whatsappUrl = `https://wa.me/55${whatsappNumber}?text=${encodeURIComponent(message)}`;
-            window.open(whatsappUrl, '_blank');
+            setWhatsappPrompt({
+                url: whatsappUrl,
+                assigneeName: assignedUser.name,
+                territoryLabel,
+            });
         }
-
-        toast({ title: "Sucesso!", description: "Atribuição salva." });
 
     } catch (error: any) {
       console.error("Erro ao salvar atribuição:", error);
@@ -546,6 +558,26 @@ export default function TerritoryAssignmentPanel() {
       <ReturnTerritoryModal isOpen={isReturnModalOpen} onClose={() => setIsReturnModalOpen(false)} onConfirm={handleConfirmReturn} territory={selectedTerritory} />
       <AddEditAssignmentLogModal isOpen={isEditLogModalOpen} onClose={() => setIsEditLogModalOpen(false)} onSave={handleSaveHistoryLog} logToEdit={logToEdit} />
       <ConfirmationModal isOpen={isConfirmDeleteOpen} onClose={() => setIsConfirmDeleteOpen(false)} onConfirm={handleConfirmDeleteLog} title="Confirmar Exclusão" message={`Tem certeza que deseja excluir o registro de ${logToDelete?.log.name}?`} />
+      <ConfirmationModal
+        isOpen={Boolean(whatsappPrompt)}
+        onClose={() => setWhatsappPrompt(null)}
+        onConfirm={() => {
+          if (whatsappPrompt?.url) {
+            window.open(whatsappPrompt.url, '_blank');
+          }
+          setWhatsappPrompt(null);
+        }}
+        title="Quer avisar também pelo WhatsApp?"
+        message={
+          whatsappPrompt
+            ? `O território ${whatsappPrompt.territoryLabel} foi designado para ${whatsappPrompt.assigneeName} e a notificação já foi enviada no aplicativo.`
+            : ''
+        }
+        confirmText="Sim"
+        cancelText="Não"
+        variant="default"
+        buttonsLayout="row"
+      />
       <CampaignActivationModal isOpen={isCampaignModalOpen} onClose={() => setIsCampaignModalOpen(false)} />
     </>
   );

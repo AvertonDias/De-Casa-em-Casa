@@ -3,8 +3,9 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { signInWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, sendPasswordResetEmail, signOut } from 'firebase/auth';
+import { signInWithEmailAndPassword, sendPasswordResetEmail, signOut } from 'firebase/auth';
 import { auth, db } from '@/lib/firebase';
+import { signInWithGoogle } from '@/lib/googleAuth';
 import { doc, getDoc } from 'firebase/firestore';
 import Link from 'next/link';
 import { Eye, EyeOff, AlertTriangle, Loader, RefreshCcw } from 'lucide-react';
@@ -136,10 +137,7 @@ export default function UniversalLoginPage() {
     setUnauthorizedDomain(null);
     setGoogleLoading(true);
     try {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        
-        const userCredential = await signInWithPopup(auth, provider);
+        const userCredential = await signInWithGoogle();
         const firebaseUser = userCredential.user;
 
         // Verificar se a conta do Google possui perfil cadastrado no Firestore

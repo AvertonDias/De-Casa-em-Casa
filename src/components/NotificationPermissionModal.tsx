@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { BellRing, Milestone, AlertTriangle, Bell, Loader2 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { Capacitor } from '@capacitor/core';
 
 const LOCAL_DISMISSED_KEY = 'de_casa_em_casa_notif_modal_dismissed';
 
@@ -18,7 +19,12 @@ export function NotificationPermissionModal() {
   const [loadingDismiss, setLoadingDismiss] = useState(false);
 
   useEffect(() => {
-    // Exibir o modal apenas quando:
+    if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+      setIsOpen(false);
+      return;
+    }
+
+    // Exibir o modal apenas quando (Site/PWA):
     // 1. O usuário estiver logado e com status 'ativo' (já tem cadastro aprovado)
     // 2. Já tiver aceito os termos da LGPD (user.acceptedLGPD === true)
     // 3. Ainda não tiver tratado a permissão de notificações (user.notificationPromptHandled !== true)

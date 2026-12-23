@@ -2,8 +2,9 @@
 
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { createUserWithEmailAndPassword } from 'firebase/auth';
 import { auth, db } from '@/lib/firebase';
+import { signInWithGoogle } from '@/lib/googleAuth';
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { lookupCongregationByNumber } from '@/lib/apiClient';
 import { useUser } from '@/contexts/UserContext';
@@ -188,9 +189,7 @@ export default function SignUpPage() {
       let firebaseUser = auth.currentUser;
 
       if (!firebaseUser) {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        const userCredential = await signInWithPopup(auth, provider);
+        const userCredential = await signInWithGoogle();
         firebaseUser = userCredential.user;
       }
 
