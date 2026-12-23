@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.3'
+        default: '1.0.4'
         type: string
   push:
     tags:
@@ -159,5 +159,5 @@ jobs:
             echo "Criando Release $TAG com $APK_FILE..."
             gh release create "$TAG" "$APK_FILE" \
               --title "De Casa em Casa v${APP_VERSION}" \
-              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o login com Google no aplicativo Android (credencial com accessToken e exibição do código de erro).\n- Atualiza os ícones do PWA, favicon e barra de instalação com o novo desenho sem texto.\n- Mantém trava de assinatura do APK para preservar a SHA-1 configurada no Firebase.'
+              --notes $'## Novidades da versão '"${APP_VERSION}"$'\n\n- Corrige o aviso de atualização do APK para comparar com a versão realmente instalada no aparelho (@capacitor/app).\n- Exibe o aviso de atualização logo ao abrir o aplicativo Android (inclusive antes do login), sem afetar o site/PWA.\n- Mantém trava de assinatura do APK para preservar a SHA-1 configurada no Firebase.'
           fi

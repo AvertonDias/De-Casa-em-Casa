@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Download, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useUser } from '@/contexts/UserContext';
 import {
   APK_CURRENT_VERSION,
   compareVersions,
@@ -25,8 +24,6 @@ interface AvailableUpdate {
   version: string;
   downloadUrl: string;
 }
-
-let hasCheckedInSession = false;
 
 function readDismissedRecord(): DismissedUpdateRecord | null {
   if (typeof window === 'undefined') return null;
@@ -50,27 +47,38 @@ function readDismissedRecord(): DismissedUpdateRecord | null {
 }
 
 export function ApkUpdateBanner() {
-  const { user } = useUser();
   const [update, setUpdate] = useState<AvailableUpdate | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
       return;
     }
-    if (!user?.uid || hasCheckedInSession) {
-      return;
-    }
 
-    hasCheckedInSession = true;
+    let cancelled = false;
     const controller = new AbortController();
 
     const checkForUpdate = async () => {
       try {
+        // Obtém a versão real do APK instalado via @capacitor/app;
+        // APK_CURRENT_VERSION serve apenas como fallback seguro se getInfo() falhar.
+        let installedVersion = normalizeVersionTag(APK_CURRENT_VERSION);
+        try {
+          const { App } = await import('@capacitor/app');
+          const info = await App.getInfo();
+          const nativeVersion = normalizeVersionTag(info?.version);
+          if (nativeVersion) {
+            installedVersion = nativeVersion;
+          }
+        } catch {
+          // mantém fallback APK_CURRENT_VERSION
+        }
+
         const res = await fetch(LATEST_RELEASE_URL, {
           headers: { Accept: 'application/vnd.github+json' },
+          cache: 'no-store',
           signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok || cancelled) return;
 
         const data = (await res.json()) as {
           tag_name?: string;
@@ -78,7 +86,7 @@ export function ApkUpdateBanner() {
         };
 
         const latestVersion = normalizeVersionTag(data?.tag_name);
-        if (!latestVersion || compareVersions(latestVersion, APK_CURRENT_VERSION) <= 0) {
+        if (!latestVersion || compareVersions(latestVersion, installedVersion) <= 0) {
           return;
         }
 
@@ -92,7 +100,7 @@ export function ApkUpdateBanner() {
             )
           : undefined;
 
-        if (!apkAsset?.browser_download_url) {
+        if (!apkAsset?.browser_download_url || cancelled) {
           return;
         }
 
@@ -106,10 +114,12 @@ export function ApkUpdateBanner() {
           }
         }
 
-        setUpdate({
-          version: latestVersion,
-          downloadUrl: apkAsset.browser_download_url,
-        });
+        if (!cancelled) {
+          setUpdate({
+            version: latestVersion,
+            downloadUrl: apkAsset.browser_download_url,
+          });
+        }
       } catch {
         // Falha de rede ou cancelamento: silêncio, sem erro para o usuário
       }
@@ -118,9 +128,10 @@ export function ApkUpdateBanner() {
     void checkForUpdate();
 
     return () => {
+      cancelled = true;
       controller.abort();
     };
-  }, [user?.uid]);
+  }, []);
 
   if (!update) {
     return null;
@@ -140,8 +151,8 @@ export function ApkUpdateBanner() {
   };
 
   return (
-    <div className="px-4 pt-4 md:px-8 md:pt-6">
-      <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm shadow-sm">
+    <div className="fixed bottom-4 left-4 right-4 z-50 mx-auto max-w-xl pb-[env(safe-area-inset-bottom)]">
+      <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-primary/30 bg-card/95 backdrop-blur-md px-4 py-3 text-sm shadow-xl">
         <div className="flex items-start gap-3 pr-6 sm:pr-0">
           <div className="mt-0.5 rounded-lg bg-primary/15 p-2 text-primary shrink-0">
             <Download className="h-4 w-4" />
