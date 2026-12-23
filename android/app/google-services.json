@@ -1,0 +1,64 @@
+{
+  "project_info": {
+    "project_number": "83629039662",
+    "firebase_url": "https://appterritorios-e5bb5-default-rtdb.firebaseio.com",
+    "project_id": "appterritorios-e5bb5",
+    "storage_bucket": "appterritorios-e5bb5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:83629039662:android:4a97bcbd1a66dcaa3fffbf",
+        "android_client_info": {
+          "package_name": "com.decasaemcasa.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "83629039662-bbf4fnktgprm9ah26p288b85lvdsstil.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.decasaemcasa.app",
+            "certificate_hash": "aa91869319ae5407178f7df1d3f44d1529d4d52d"
+          }
+        },
+        {
+          "client_id": "83629039662-ov590v4thp1dqic95iuh6vi1vtptg5t2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.decasaemcasa.app",
+            "certificate_hash": "8072c03b22b6fdfd5add0a777435a9d2fd8807ff"
+          }
+        },
+        {
+          "client_id": "83629039662-qpvvikf4ih3fp3ccjvuq79avdsut3f53.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.decasaemcasa.app",
+            "certificate_hash": "33a0d184d1e29c972057fc2898499f9a086ee4d0"
+          }
+        },
+        {
+          "client_id": "83629039662-aokl44fbjmdpc4p5uuo45qhe1p71t4ql.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB9X_dKFQU0VhSnWZ7hB1Uu-3bYxU4dCsk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "83629039662-aokl44fbjmdpc4p5uuo45qhe1p71t4ql.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
