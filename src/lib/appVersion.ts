@@ -1,6 +1,6 @@
 // Referência do bundle web e fallback seguro caso App.getInfo() falhe;
 // NÃO representa necessariamente a versão realmente instalada no APK (quando server.url é remoto).
-export const APK_CURRENT_VERSION = '1.0.6';
+export const APK_CURRENT_VERSION = '1.0.7';
 
 export const GITHUB_REPO_SLUG = 'AvertonDias/De-Casa-em-Casa';
 export const APK_LATEST_RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO_SLUG}/releases/latest`;
