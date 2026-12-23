@@ -722,26 +722,44 @@ export function useWebNotifications(options: UseWebNotificationsOptions = {}) {
     try {
       const result = await sendPushNotification({
         userId: user.uid,
-        title: 'Teste Push — De Casa em Casa',
-        body: 'Se você recebeu este aviso, o push FCM está funcionando neste dispositivo.',
+        title: 'Teste de notificação — De Casa em Casa',
+        body: 'Se você recebeu este aviso, as notificações estão funcionando neste aparelho.',
         link: '/dashboard/notificacoes',
         type: 'general',
         saveNotification: false,
       });
 
+      const deviceLabel = (count: number) => (count === 1 ? 'aparelho' : 'aparelhos');
+
       if (result.success && result.totalDelivered > 0) {
+        const total = result.totalTokens || result.totalDelivered;
         toast({
-          title: 'Push de teste enviado!',
-          description: `Aceito pelo FCM para ${result.totalDelivered} de ${result.totalTokens} dispositivo(s).`,
+          title: 'Teste enviado!',
+          description: `Chegou em ${result.totalDelivered} de ${total} ${deviceLabel(total)}.`,
         });
       } else {
-        const failureReason =
-          result.reason ||
-          result.error ||
-          'Nenhum dispositivo recebeu a notificação push.';
+        const rawReason = (result.reason || result.error || '').trim();
+        let failureReason = 'Não foi possível entregar o aviso.';
+        if (/nenhum token|sem token/i.test(rawReason)) {
+          failureReason = 'Nenhum aparelho está pronto para receber avisos ainda.';
+        } else if (/inválid|expirad/i.test(rawReason)) {
+          failureReason = 'Os aparelhos salvos expiraram. Reabra o aplicativo para atualizar.';
+        } else if (/resposta inválida|http 5\d\d|servidor/i.test(rawReason)) {
+          failureReason = 'O servidor não conseguiu concluir o envio agora. Tente novamente em instantes.';
+        } else if (/fcm|push/i.test(rawReason)) {
+          failureReason = 'Não foi possível entregar o aviso aos aparelhos.';
+        } else if (rawReason) {
+          failureReason = rawReason;
+        }
+
+        const deliveryInfo =
+          typeof result.totalTokens === 'number' && result.totalTokens > 0
+            ? ` Chegou em ${result.totalDelivered} de ${result.totalTokens} ${deviceLabel(result.totalTokens)}.`
+            : '';
+
         toast({
-          title: 'Falha no envio do push',
-          description: `${failureReason} (${result.totalDelivered}/${result.totalTokens} entregue(s))`,
+          title: 'Não foi possível enviar o teste',
+          description: `${failureReason}${deliveryInfo}`,
           variant: 'destructive',
         });
       }

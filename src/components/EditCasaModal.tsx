@@ -216,16 +216,18 @@ export function EditCasaModal({ isOpen, onClose, casa, territoryId, quadraId, on
                 {error && <p className="text-destructive text-sm">{error}</p>}
                 
             </form>
-            <DialogFooter className="justify-between sm:justify-between pt-4 border-t">
+            <DialogFooter className="flex-row items-center justify-between gap-2 pt-4 border-t sm:justify-between">
                 <Button 
                     type="button" 
-                    variant="destructive"
+                    variant="ghost"
+                    size="sm"
                     onClick={handleRequestDelete}
                     disabled={isLoading}
+                    className="h-8 px-2 text-xs text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 >
-                  <Trash2 className="mr-2 h-4 w-4" /> Excluir
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Excluir
                 </Button>
-                <div className="flex gap-2">
+                <div className="flex items-center gap-2">
                     <DialogClose asChild>
                         <Button type="button" variant="secondary">Cancelar</Button>
                     </DialogClose>
