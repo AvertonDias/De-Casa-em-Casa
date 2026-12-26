@@ -11,6 +11,7 @@ import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 import { FirebaseErrorListener } from '@/components/FirebaseErrorListener';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ApkUpdateBanner } from '@/components/ApkUpdateBanner';
+import ApkInstalledNotice from '@/components/ApkInstalledNotice';
 
 // Configurar a fonte
 const ptSans = PT_Sans({
@@ -65,6 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode; })
               <FontSizeProvider>
                 <OfflineBanner />
                 <ApkUpdateBanner />
+                <ApkInstalledNotice />
                 <ServiceWorkerRegistrar />
                 <FirebaseErrorListener />
                 {children}
