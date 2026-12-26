@@ -14,7 +14,7 @@ import {
 } from '@/lib/appVersion';
 
 const DISMISS_STORAGE_KEY = 'dcec_apk_update_dismissed_v1';
-const REMIND_AFTER_MS = 3 * 24 * 60 * 60 * 1000; // 3 dias
+const REMIND_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7 dias
 const EXTERNAL_OPEN_DETECT_MS = 900;
 
 interface DismissedUpdateRecord {
@@ -315,7 +315,7 @@ export function ApkUpdateBanner() {
                 Nova versão do aplicativo disponível (v{update.version})
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Atualize o APK para aproveitar as melhorias mais recentes.
+                Atualize o aplicativo para aproveitar as melhorias mais recentes.
               </p>
             </div>
           </div>
