@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Check, Copy, Download, ExternalLink, Share2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  APK_CURRENT_VERSION,
+  
   APK_LATEST_RELEASE_API_URL,
   compareVersions,
   getApkAssetFileName,
@@ -98,8 +98,8 @@ export function ApkUpdateBanner() {
     const checkForUpdate = async () => {
       try {
         // Obtém a versão real do APK instalado via @capacitor/app;
-        // APK_CURRENT_VERSION serve apenas como fallback seguro se getInfo() falhar.
-        let installedVersion = normalizeVersionTag(APK_CURRENT_VERSION);
+        // Se getInfo() falhar, NAO usar APK_CURRENT_VERSION: o bundle web e remoto e ja traz a versao mais nova, o que esconderia o banner em APK antigo.
+        let installedVersion = '0.0.0';
         try {
           const { App } = await import('@capacitor/app');
           const info = await App.getInfo();
@@ -108,7 +108,7 @@ export function ApkUpdateBanner() {
             installedVersion = nativeVersion;
           }
         } catch {
-          // mantém fallback APK_CURRENT_VERSION
+          // mantem 0.0.0: sem versao nativa confirmada, o banner aparece (dispensa de 7 dias continua valendo)
         }
 
         const res = await fetch(APK_LATEST_RELEASE_API_URL, {
