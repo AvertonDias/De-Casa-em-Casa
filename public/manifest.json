@@ -56,5 +56,12 @@
       "type": "image/png",
       "purpose": "maskable"
     }
-  ]
+  ],
+  "related_applications": [
+    {
+      "platform": "play",
+      "id": "com.decasaemcasa.app"
+    }
+  ],
+  "prefer_related_applications": false
 }
