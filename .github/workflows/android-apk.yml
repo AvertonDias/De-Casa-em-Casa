@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.8'
+        default: '1.0.9'
         type: string
   push:
     tags:
