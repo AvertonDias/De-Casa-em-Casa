@@ -4,4 +4,5 @@
     <string name="title_activity_main">De Casa em Casa</string>
     <string name="package_name">com.decasaemcasa.app</string>
     <string name="custom_url_scheme">com.decasaemcasa.app</string>
+    <string name="asset_statements">[{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"web\",\"site\":\"https://de-casa-em-casa.vercel.app\"}}]</string>
 </resources>
