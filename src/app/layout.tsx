@@ -11,7 +11,7 @@ import ServiceWorkerRegistrar from '@/components/ServiceWorkerRegistrar';
 import { FirebaseErrorListener } from '@/components/FirebaseErrorListener';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ApkUpdateBanner } from '@/components/ApkUpdateBanner';
-import ApkInstalledNotice from '@/components/ApkInstalledNotice';
+import ApkInstalledNotice from '@/components/ApkInstalledNotice'; import { SentryInit } from '@/components/sentry-init';
 
 // Configurar a fonte
 const ptSans = PT_Sans({
@@ -55,7 +55,7 @@ export default function RootLayout({ children }: { children: React.ReactNode; })
   return (
     <html lang="pt-BR" className={ptSans.variable} suppressHydrationWarning>
       <body className="font-body antialiased" suppressHydrationWarning>
-        <UserProvider>
+        <SentryInit /><UserProvider>
           <ThemeProvider 
             attribute="class" 
             defaultTheme="system" 
