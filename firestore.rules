@@ -381,10 +381,10 @@ service cloud.firestore {
             isAdmin(congId)
             && request.resource.data.type is string
           );
-          // Imutável para usuários comuns; exclusão apenas por Administrador
-          // (ou via reversão/limpeza do território).
+          // Imutável para usuários comuns; exclusão por quem pode limpar o território
+          // (ou via reversão/limpeza do território, por Admin/Servo/Dirigente).
           allow update: if false;
-          allow delete: if isAdmin(congId);
+          allow delete: if isLeader(congId);
         }
       }
     }
