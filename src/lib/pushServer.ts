@@ -115,7 +115,7 @@ export async function collectUserFcmTokens(
   userId: string,
   userData: any
 ): Promise<CollectedTokens> {
-  const tokensSet = new Set<string>();
+  const tokensSet = new Set<string>(); const deviceMeta = new Map<string, { platform: string; userAgent: string }>();
   const tokenToDeviceIds = new Map<string, string[]>();
 
   // 1. Subcoleção users/{uid}/devices (multi-dispositivo)
@@ -125,7 +125,7 @@ export async function collectUserFcmTokens(
       const data = docSnap.data();
       const rawToken = typeof data?.token === 'string' ? data.token.trim() : '';
       if (!rawToken) return;
-      tokensSet.add(rawToken);
+      tokensSet.add(rawToken); deviceMeta.set(rawToken, { platform: String(data?.platform || ''), userAgent: String(data?.userAgent || '') });
       const list = tokenToDeviceIds.get(rawToken) || [];
       list.push(docSnap.id);
       tokenToDeviceIds.set(rawToken, list);
@@ -147,7 +147,7 @@ export async function collectUserFcmTokens(
   }
 
   return {
-    tokens: Array.from(tokensSet),
+    tokens: (() => { const all = Array.from(tokensSet); const hasNative = all.some((t) => /android|ios|capacitor/i.test(deviceMeta.get(t)?.platform || '')); return hasNative ? all.filter((t) => { const meta = deviceMeta.get(t); return !(meta && /web/i.test(meta.platform) && /android|iphone|ipad|mobile/i.test(meta.userAgent)); }) : all; })(),
     tokenToDeviceIds,
   };
 }
@@ -218,7 +218,7 @@ export interface SendFcmToUserOptions {
   type?: string;
   notifId?: string;
   tag?: string;
-  androidColor?: string;
+  androidColor?: string; excludeUserId?: string;
 }
 
 export interface SendFcmToUserResult {
@@ -246,10 +246,10 @@ export async function sendFcmToUser(
     type = 'general',
     notifId,
     tag,
-    androidColor = '#0d9488',
+    androidColor = '#0d9488', excludeUserId,
   } = options;
 
-  const { tokens, tokenToDeviceIds } = await collectUserFcmTokens(db, userId, userData);
+  let { tokens, tokenToDeviceIds } = await collectUserFcmTokens(db, userId, userData); if (excludeUserId && excludeUserId !== userId) { try { const senderSnap = await db.doc(`users/${excludeUserId}`).get(); const senderTokens = senderSnap.exists ? (await collectUserFcmTokens(db, excludeUserId, senderSnap.data())).tokens : []; const excluded = tokens.filter((t) => senderTokens.includes(t)); if (excluded.length > 0) { tokens = tokens.filter((t) => !senderTokens.includes(t)); await cleanupInvalidFcmTokens(db, admin, userId, userData, excluded, tokenToDeviceIds); } } catch (err: any) { console.warn('[Push Server] Falha ao excluir tokens de quem enviou:', err?.message || err); } }
 
   if (tokens.length === 0) {
     return {

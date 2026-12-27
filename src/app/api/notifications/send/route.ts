@@ -209,7 +209,7 @@ export async function POST(req: NextRequest) {
           body: contentBody,
           link: targetLink,
           type: notifType,
-          notifId: effectiveNotifId,
+          notifId: effectiveNotifId, excludeUserId: callerUid,
         });
 
         results.push(pushResult);
