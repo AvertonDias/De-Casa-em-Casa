@@ -6,7 +6,7 @@ on:
       version:
         description: 'Versão do APK (sem o prefixo v)'
         required: true
-        default: '1.0.10' # regra: incrementar o ultimo numero (1.0.9 -> 1.0.10 -> 1.0.11)
+        default: '1.0.11' # regra: incrementar o ultimo numero (1.0.9 -> 1.0.10 -> 1.0.11)
         type: string
   push:
     tags:
