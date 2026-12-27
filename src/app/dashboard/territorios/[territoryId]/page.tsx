@@ -368,7 +368,7 @@ function TerritoryDetailPage({ params: paramsProp }: { params?: any }) {
           const historySnap = await getDocs(collection(territoryRef, 'activityHistory'));
           
           const backupResetData: any = { quadras: [], history: historySnap.docs.map(d => ({ id: d.id, ...d.data() })) };
-          const batch = writeBatch(db);
+          type BatchOp = (b: ReturnType<typeof writeBatch>) => void; const ops: BatchOp[] = []; const historyOps: BatchOp[] = []; const commitInChunks = async (list: BatchOp[]) => { for (let i = 0; i < list.length; i += 400) { const chunkBatch = writeBatch(db); list.slice(i, i + 400).forEach((op) => op(chunkBatch)); await chunkBatch.commit(); } };
           let totalDecrement = 0;
 
           for (const qDoc of quadrasSnap.docs) {
@@ -379,51 +379,51 @@ function TerritoryDetailPage({ params: paramsProp }: { params?: any }) {
             housesSnap.forEach(hDoc => {
               if (hDoc.data().status === true) {
                 backupHouses.push({ id: hDoc.id, ...hDoc.data() });
-                batch.update(hDoc.ref, { 
+                ops.push((b) => b.update(hDoc.ref, { 
                   status: false, 
                   lastWorkedBy: deleteField(), 
                   activityLogId: deleteField() 
-                });
+                }));
                 quadraDecrement++;
               }
             });
             
             if (quadraDecrement > 0) {
               backupResetData.quadras.push({ id: qDoc.id, houses: backupHouses });
-              batch.update(qDoc.ref, { housesDone: 0 });
+              ops.push((b) => b.update(qDoc.ref, { housesDone: 0 }));
               totalDecrement += quadraDecrement;
             }
           }
 
           historySnap.forEach(hDoc => {
-            batch.delete(hDoc.ref);
+            historyOps.push((b) => b.delete(hDoc.ref));
           });
 
-          batch.update(territoryRef, {
+          ops.push((b) => b.update(territoryRef, {
             "stats.housesDone": 0,
             progress: 0,
             lastUpdate: serverTimestamp()
-          });
+          }));
 
           if (totalDecrement > 0) {
             const congRef = doc(db, 'congregations', congregationId);
             const congSnap = await getDoc(congRef);
             if (congSnap.exists()) {
               const currentCongDone = congSnap.data().totalHousesDone || 0;
-              batch.update(congRef, { totalHousesDone: Math.max(0, currentCongDone - totalDecrement) });
+              ops.push((b) => b.update(congRef, { totalHousesDone: Math.max(0, currentCongDone - totalDecrement) }));
             }
           }
 
-          await batch.commit();
+          await commitInChunks(ops); let historyCleanupFailed = false; try { await commitInChunks(historyOps); } catch (historyError) { console.error("Erro ao apagar histórico do território:", historyError); historyCleanupFailed = true; }
 
           logEvent(congregationId, user!.uid, user!.name, 'TERRITORY_RESET', 
             `Limpou o progresso do território ${territory.number}.`, 
             { territoryId: tid, territoryNumber: territory.number, revertData: backupResetData }
           );
 
-          toast({ title: "Território Resetado", description: "O progresso e o histórico foram limpos com sucesso." });
+          toast({ title: "Território Resetado", description: historyCleanupFailed ? "Progresso limpo, mas o histórico não pôde ser apagado (permissão). Publique as regras atualizadas ou peça a um Administrador." : "O progresso e o histórico foram limpos com sucesso." });
         } catch (error: any) {
-          toast({ title: "Erro ao resetar", description: "Falha na operação.", variant: "destructive" });
+          toast({ title: "Erro ao resetar", description: "Falha na operação" + (error?.code ? " (" + error.code + ")." : "."), variant: "destructive" });
         } finally {
           setIsProcessingAction(false);
           setIsConfirmModalOpen(false);
