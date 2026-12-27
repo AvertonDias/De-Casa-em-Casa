@@ -1,81 +1,63 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { useEffect, useRef, useState } from 'react';
 
-const APPLICATION_ID = 'com.decasaemcasa.app';
-const DISMISS_KEY = 'apk-installed-notice-dismissed-until';
-const DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
-
-type RelatedApplication = {
-  platform?: string;
-  id?: string;
+type RelatedAppsNavigator = Navigator & {
+  getInstalledRelatedApps?: () => Promise<Array<{ id?: string; platform?: string }>>;
+  standalone?: boolean;
 };
 
-type NavigatorWithRelatedApps = Navigator & {
-  getInstalledRelatedApps?: () => Promise<RelatedApplication[]>;
-};
-
+// Aviso mostrado toda vez que o PWA (atalho) é aberto e o aplicativo
+// (APK) já está instalado. Dispensar esconde só nesta abertura:
+// não grava nada, então na próxima abertura o aviso volta.
 export default function ApkInstalledNotice() {
   const [visible, setVisible] = useState(false);
+  const dismissedRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
-
-    async function checkInstalledApp() {
+    try {
+      Object.keys(localStorage)
+        .filter((key) => key.toLowerCase().includes('apk-installed') || key.toLowerCase().includes('apkinstalled'))
+        .forEach((key) => localStorage.removeItem(key));
+    } catch {}
+    const isPwa = () =>
+      ['standalone', 'minimal-ui', 'fullscreen', 'window-controls-overlay'].some((mode) =>
+        window.matchMedia(`(display-mode: ${mode})`).matches,
+      ) || (navigator as RelatedAppsNavigator).standalone === true;
+    const check = async () => {
+      if (cancelled || dismissedRef.current || !isPwa()) return;
+      if ((window as any).Capacitor?.isNativePlatform?.()) return;
+      const nav = navigator as RelatedAppsNavigator;
+      if (typeof nav.getInstalledRelatedApps !== 'function') return;
       try {
-        if (Capacitor.isNativePlatform()) return;
-        if (!window.matchMedia('(display-mode: standalone)').matches) return;
-
-        const dismissedUntil = Number(localStorage.getItem(DISMISS_KEY) || 0);
-        if (dismissedUntil > Date.now()) return;
-
-        const nav = navigator as NavigatorWithRelatedApps;
-        if (typeof nav.getInstalledRelatedApps !== 'function') return;
-
-        const relatedApps = await nav.getInstalledRelatedApps();
-        const apkInstalled = relatedApps.some(
-          (app) => app.id === APPLICATION_ID && (!app.platform || app.platform === 'play'),
-        );
-
-        if (!cancelled && apkInstalled) setVisible(true);
-      } catch {
-        // API indisponível ou bloqueada: não mostra o aviso.
-      }
-    }
-
-    checkInstalledApp();
+        const apps = await nav.getInstalledRelatedApps();
+        if (!cancelled && !dismissedRef.current && apps.length > 0) setVisible(true);
+      } catch {}
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { dismissedRef.current = false; setVisible(false); }
+      else void check();
+    };
+    const onPageShow = () => void check();
+    void check();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('focus', onPageShow);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('focus', onPageShow);
     };
   }, []);
 
   if (!visible) return null;
-
-  const dismiss = () => {
-    try {
-      localStorage.setItem(DISMISS_KEY, String(Date.now() + DISMISS_MS));
-    } catch {
-      // Sem acesso ao localStorage, apenas fecha o aviso.
-    }
-    setVisible(false);
-  };
-
   return (
-    <div
-      role="status"
-      className="fixed inset-x-3 bottom-3 z-[100] mx-auto flex max-w-md items-start gap-3 rounded-2xl border border-gray-300 bg-white p-4 text-gray-900 shadow-lg dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
-    >
-      <p className="flex-1 text-sm leading-relaxed">
-        Você já tem o aplicativo instalado neste aparelho. Pode remover este atalho da tela inicial para não ficar duplicado.
-      </p>
-      <button
-        type="button"
-        onClick={dismiss}
-        className="shrink-0 rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white"
-      >
-        Fechar
-      </button>
+    <div role="alert" style={{ position: 'fixed', left: 12, right: 12, bottom: 'calc(12px + env(safe-area-inset-bottom))', zIndex: 9999, maxWidth: 520, margin: '0 auto', padding: '14px 16px', borderRadius: 14, background: '#111827', color: '#fff', boxShadow: '0 10px 30px rgba(0,0,0,.35)', fontSize: 14, lineHeight: 1.45 }}>
+      <strong style={{ display: 'block', marginBottom: 4 }}>Você já tem o aplicativo De Casa em Casa instalado</strong>
+      <span>Este é só o atalho (PWA). Você pode desinstalar este atalho e usar só o aplicativo instalado neste aparelho.</span>
+      <button type="button" onClick={() => { dismissedRef.current = true; setVisible(false); }} style={{ display: 'block', marginTop: 10, marginLeft: 'auto', padding: '8px 18px', border: 0, borderRadius: 999, background: '#fff', color: '#111827', fontWeight: 700, cursor: 'pointer' }}>Entendi</button>
     </div>
   );
 }
