@@ -162,8 +162,8 @@ jobs:
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort | tail -1)
           BADGING=$("$AAPT" dump badging "de-casa-em-casa-v${APP_VERSION}.apk" | head -1)
           echo "$BADGING"
-          echo "$BADGING" | grep -q "versionName="${APP_VERSION}"" || { echo "versionName interno difere"; exit 1; }
-          echo "$BADGING" | grep -Eq "versionCode="(1[1-9]|[2-9][0-9]+)"" || { echo "versionCode nao aumentou"; exit 1; }
+          echo "$BADGING" | grep -q "versionName='${APP_VERSION}'" || { echo "versionName interno difere"; exit 1; }
+          echo "$BADGING" | grep -Eq "versionCode='(1[1-9]|[2-9][0-9]+)'" || { echo "versionCode nao aumentou"; exit 1; }
 
       - name: Publicar APK como Artifact
         uses: actions/upload-artifact@v4
