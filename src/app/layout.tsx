@@ -25,7 +25,7 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
   title: "De Casa em Casa",
   description: "Painel de Controle de Territórios",
-  manifest: "/manifest.json?v=3",
+  manifest: "/manifest.json?v=4",
   icons: {
     icon: [
       { url: "/favicon.ico?v=3", sizes: "any" },
@@ -66,7 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode; })
               <FontSizeProvider>
                 <OfflineBanner />
                 <ApkUpdateBanner />
-                <ApkInstalledNotice />
+                <script dangerouslySetInnerHTML={{ __html: "window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__pwaInstallPrompt=e;});" }} /><ApkInstalledNotice />
                 <ServiceWorkerRegistrar />
                 <FirebaseErrorListener />
                 {children}
