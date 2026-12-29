@@ -16,7 +16,7 @@ import { getDatabase, type Database } from "firebase/database";
 const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
 const appId = process.env.NEXT_PUBLIC_FIREBASE_APP_ID;
 const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-const authDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN;
+const authDomain = "de-casa-em-casa.vercel.app"; // domínio próprio: tela do login Google mostra o site (handler via rewrite /__/auth/*)
 const messagingSenderId = process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID;
 const storageBucket = process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET;
 const databaseURL = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL;
@@ -25,7 +25,7 @@ const DEV_FALLBACK_CONFIG = {
   projectId: "appterritorios-e5bb5",
   appId: "1:83629039662:web:028e1dc87bdd41f73fffbf",
   apiKey: "AIzaSyBKW1da2xBNH0TCrW0AoSbbGgX8-HI8WSI",
-  authDomain: "appterritorios-e5bb5.firebaseapp.com",
+  authDomain: "de-casa-em-casa.vercel.app",
   messagingSenderId: "83629039662",
   storageBucket: "appterritorios-e5bb5.firebasestorage.app",
   databaseURL: "https://appterritorios-e5bb5-default-rtdb.firebaseio.com",

@@ -3,7 +3,7 @@
 importScripts("https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js");
 
-const CACHE_NAME = 'de-casa-em-casa-cache-v13';
+const CACHE_NAME = 'de-casa-em-casa-cache-v14';
 const STATIC_ASSETS = [
   '/',
   '/dashboard',
@@ -23,7 +23,7 @@ const firebaseConfig = {
   projectId: "appterritorios-e5bb5",
   appId: "1:83629039662:web:028e1dc87bdd41f73fffbf",
   apiKey: "AIzaSyBKW1da2xBNH0TCrW0AoSbbGgX8-HI8WSI",
-  authDomain: "appterritorios-e5bb5.firebaseapp.com",
+  authDomain: "de-casa-em-casa.vercel.app",
   messagingSenderId: "83629039662",
   storageBucket: "appterritorios-e5bb5.firebasestorage.app",
 };
@@ -155,7 +155,7 @@ self.addEventListener('fetch', (event) => {
 
   // Ignorar rotas de API, Firebase / Google API / Chrome Extensions e runtime de desenvolvimento do webpack
   if (
-    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__/') || url.pathname.startsWith('/api/') ||
     url.hostname.includes('firestore.googleapis.com') ||
     url.hostname.includes('identitytoolkit.googleapis.com') ||
     url.hostname.includes('firebaseinstallations.googleapis.com') ||
