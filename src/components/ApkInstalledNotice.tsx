@@ -27,7 +27,7 @@ export default function ApkInstalledNotice() {
     if ((window as any).Capacitor?.isNativePlatform?.() || /; wv\)/.test(ua) || location.protocol === 'capacitor:') return;
     const standalone = ['standalone','minimal-ui','fullscreen','window-controls-overlay'].some((m) => matchMedia(`(display-mode: ${m})`).matches) || nav.standalone === true;
     const mobile = nav.userAgentData?.mobile === true || /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const onBIP = (e: Event) => { e.preventDefault(); deferred.current = e as BIP; setCanPrompt(true); if (!standalone && !dismissed.current && !modeRef.current) setMode('install'); };
+    deferred.current = (window as any).__pwaInstallPrompt || null; const onBIP = (e: Event) => { e.preventDefault(); deferred.current = e as BIP; setCanPrompt(true); if (!standalone && !dismissed.current && !modeRef.current) setMode('install'); };
     const onInstalled = () => { deferred.current = null; setCanPrompt(false); if (modeRef.current === 'install') setMode(null); };
     addEventListener('beforeinstallprompt', onBIP);
     addEventListener('appinstalled', onInstalled);
@@ -55,7 +55,7 @@ export default function ApkInstalledNotice() {
   }, []);
   if (!mode) return null;
   const install = async () => {
-    if (!deferred.current) { setManual(true); return; }
+    if (!deferred.current) deferred.current = (window as any).__pwaInstallPrompt || null; if (!deferred.current) { setManual(true); return; }
     try { await deferred.current.prompt(); const c = await deferred.current.userChoice; deferred.current = null; setCanPrompt(false); if (c.outcome === 'accepted') setMode(null); else setManual(true); } catch { setManual(true); }
   };
   const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -67,7 +67,7 @@ export default function ApkInstalledNotice() {
       {mode === 'install' && manual && <span style={{ display: 'block', marginTop: 6 }}>{ios ? 'Toque em Compartilhar e depois em “Adicionar à Tela de Início”.' : 'Toque no menu ⋮ do navegador e depois em “Instalar aplicativo” ou “Adicionar à tela inicial”.'}</span>}
       <div style={{ display: 'flex', gap: 8, marginTop: 12, justifyContent: 'flex-end' }}>
         <button type="button" onClick={() => { dismissed.current = true; setMode(null); }} style={{ ...btn, background: 'transparent', color: '#e5e7eb', border: '1px solid #4b5563' }}>Agora não</button>
-        {mode === 'install' && <button type="button" onClick={install} style={{ ...btn, background: '#2563eb', color: '#fff', border: 'none', fontWeight: 600 }}>{canPrompt ? 'Instalar' : 'Como instalar'}</button>}
+        {mode === 'install' && <button type="button" onClick={install} style={{ ...btn, background: '#2563eb', color: '#fff', border: 'none', fontWeight: 600 }}>Instalar</button>}
       </div>
     </div>
   );
