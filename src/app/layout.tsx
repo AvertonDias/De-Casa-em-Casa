@@ -66,7 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode; })
               <FontSizeProvider>
                 <OfflineBanner />
                 <ApkUpdateBanner />
-                <ApkInstalledNotice />
+                <script dangerouslySetInnerHTML={{ __html: "window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__pwaInstallPrompt=e;});" }} /><ApkInstalledNotice />
                 <ServiceWorkerRegistrar />
                 <FirebaseErrorListener />
                 {children}
