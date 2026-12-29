@@ -25,7 +25,7 @@ const DEV_FALLBACK_CONFIG = {
   projectId: "appterritorios-e5bb5",
   appId: "1:83629039662:web:028e1dc87bdd41f73fffbf",
   apiKey: "AIzaSyBKW1da2xBNH0TCrW0AoSbbGgX8-HI8WSI",
-  authDomain: "appterritorios-e5bb5.firebaseapp.com",
+  authDomain: "de-casa-em-casa.vercel.app",
   messagingSenderId: "83629039662",
   storageBucket: "appterritorios-e5bb5.firebasestorage.app",
   databaseURL: "https://appterritorios-e5bb5-default-rtdb.firebaseio.com",
