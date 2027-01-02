@@ -218,7 +218,7 @@ export interface SendFcmToUserOptions {
   type?: string;
   notifId?: string;
   tag?: string;
-  androidColor?: string; excludeUserId?: string;
+  androidColor?: string;
 }
 
 export interface SendFcmToUserResult {
@@ -246,10 +246,15 @@ export async function sendFcmToUser(
     type = 'general',
     notifId,
     tag,
-    androidColor = '#0d9488', excludeUserId,
+    androidColor = '#0d9488',
   } = options;
 
-  let { tokens, tokenToDeviceIds } = await collectUserFcmTokens(db, userId, userData); if (excludeUserId && excludeUserId !== userId) { try { const senderSnap = await db.doc(`users/${excludeUserId}`).get(); const senderTokens = senderSnap.exists ? (await collectUserFcmTokens(db, excludeUserId, senderSnap.data())).tokens : []; const excluded = tokens.filter((t) => senderTokens.includes(t)); if (excluded.length > 0) { tokens = tokens.filter((t) => !senderTokens.includes(t)); await cleanupInvalidFcmTokens(db, admin, userId, userData, excluded, tokenToDeviceIds); } } catch (err: any) { console.warn('[Push Server] Falha ao excluir tokens de quem enviou:', err?.message || err); } }
+  // Não descartar aparelhos do destinatário só porque o mesmo aparelho também
+  // aparece registrado na conta de quem enviou: o mesmo celular pode ter duas
+  // contas (APK e PWA) e o push da designação precisa chegar ao destinatário.
+  // A proteção contra duplicar no mesmo aparelho já acontece em
+  // collectUserFcmTokens, que prefere o APK sobre o atalho/PWA.
+  const { tokens, tokenToDeviceIds } = await collectUserFcmTokens(db, userId, userData);
 
   if (tokens.length === 0) {
     return {
